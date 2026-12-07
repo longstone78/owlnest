@@ -9,12 +9,13 @@ import re
 import shlex
 from datetime import datetime
 
+from . import config
 from .azioni import ErroreAzione
 
 GIORNI = ("lun", "mar", "mer", "gio", "ven", "sab", "dom")
 ORA_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 SERVIZIO_RE = re.compile(r"^[a-z0-9_]{1,40}$")
-NOME_ADGUARD = "owlnest {mac}"
+NOME_ADGUARD = config.ident() + " {mac}"
 
 
 def _minuti(hhmm: str) -> int:
@@ -116,7 +117,7 @@ def script_installa_ap(*, url_hub: str, token: str, acl_json: str, hub_user: str
     rebind_cmd = (f"uci -q del_list dhcp.@dnsmasq[0].rebind_domain={q(rebind)} || true\n"
                   f"uci add_list dhcp.@dnsmasq[0].rebind_domain={q(rebind)}\n"
                   "uci commit dhcp\n/etc/init.d/dnsmasq reload\n") if rebind else ""
-    return f"""#!/bin/sh
+    return config.adatta(f"""#!/bin/sh
 # owlnest: prepara questo OpenWrt come access point gestito (generato per un solo uso).
 set -e
 echo "owlnest: installo l'agente OpenWISP…"
@@ -160,4 +161,4 @@ NOME=$(uci get system.@system[0].hostname)
 wget -q -O - --ca-certificate=/etc/openwisp/ca.pem --post-data "nome=$NOME&ip=$IP" {q(url_hub + '/ap/registrato/' + token)}
 echo
 echo "owlnest: fatto. L'access point $NOME ($IP) compare nel pannello entro pochi secondi."
-"""
+""")

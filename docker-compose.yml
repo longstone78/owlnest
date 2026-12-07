@@ -18,6 +18,8 @@ services:
     ports: ["443:443", "80:80"]
     environment:
       OWLNEST_DOMAIN: ${OWLNEST_DOMAIN:-owlnest.home.arpa}
+      OWLNEST_ALIASES: ${OWLNEST_ALIASES:-}
+      OWLNEST_DEFAULT_SNI: ${OWLNEST_DEFAULT_SNI:-${OWLNEST_DOMAIN:-owlnest.home.arpa}}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data             # holds the local CA (pki/authorities/local): back it up

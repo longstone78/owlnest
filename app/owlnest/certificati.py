@@ -13,9 +13,10 @@ import ssl
 import tempfile
 import time
 
+from . import config
 from .azioni import ErroreAzione, Scrittura
 
-PREFISSO = "owlnest: "
+PREFISSO = f"{config.ident()}: "
 DESCR_CA_CASA = PREFISSO + "local CA"
 GIORNI_AVVISO = 30
 DURATA_AUTOMATICA = 7 * 86400

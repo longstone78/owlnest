@@ -40,6 +40,9 @@ log = logging.getLogger("owlnest")
 BASE = Path(__file__).parent
 CONF = config.conf_ap()
 SESSIONE_ORE = 12
+# variables in the context of the OpenWISP Wi-Fi group (see openwisp/setup_openwisp.py)
+_V = config.ident_var()
+K_ssid, K_wifi_key, K_ospiti_ssid, K_ospiti_key = (f"{_V}_ssid", f"{_V}_wifi_key", f"{_V}_ospiti_ssid", f"{_V}_ospiti_key")
 
 stato: dict = {"opnsense": None, "dispositivi_opn": None, "discovery": [], "ap": {}, "openwisp": [],
                "errori": {}, "aggiornato": {}, "traffico": {}, "nomi_dns": {}, "certificati": []}
@@ -343,7 +346,7 @@ async def allinea_adguard() -> dict:
     if not ag or stato["dispositivi_opn"] is None:
         return {}
     per_mac = {x["mac"]: x["ip"] for x in dispositivi_correnti()}
-    attuali = {c["name"]: c for c in await ag.clienti() if c.get("name", "").startswith("owlnest ")}
+    attuali = {c["name"]: c for c in await ag.clienti() if c.get("name", "").startswith(config.ident() + " ")}
     voluti = {}
     for m, p in ctx["reg"].profili().items():
         nome = NOME_ADGUARD.format(mac=m)
@@ -683,7 +686,7 @@ async def api_wifi(request: Request):
     utente(request)
     g = await _ow().gruppo(GRUPPO_WIFI)
     c = g.get("context") or {}
-    ssid, chiave = c.get("owlnest_ssid", ""), c.get("owlnest_wifi_key", "")
+    ssid, chiave = c.get(K_ssid, ""), c.get(K_wifi_key, "")
     membri = []
     for d in stato["openwisp"]:
         if d.get("gruppo") != g["id"]:
@@ -702,14 +705,14 @@ async def api_wifi_imposta(request: Request):
     ow = _ow()
     g = await ow.gruppo(GRUPPO_WIFI)
     vecchio = g.get("context") or {}
-    chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get("owlnest_wifi_key", "")
+    chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get(K_wifi_key, "")
     if not chiave:
         raise HTTPException(400, "Serve una password Wi‑Fi")
-    dettagli = {"ssid_prima": vecchio.get("owlnest_ssid"), "ssid": ssid,
-                "password_cambiata": chiave != vecchio.get("owlnest_wifi_key")}  # mai la password nel registro
+    dettagli = {"ssid_prima": vecchio.get(K_ssid), "ssid": ssid,
+                "password_cambiata": chiave != vecchio.get(K_wifi_key)}  # mai la password nel registro
 
     async def fn():
-        await ow.imposta_contesto(g, {**vecchio, "owlnest_ssid": ssid, "owlnest_wifi_key": chiave})
+        await ow.imposta_contesto(g, {**vecchio, K_ssid: ssid, K_wifi_key: chiave})
         stato["openwisp"] = await ow.dispositivi()
         return {}
 
@@ -795,7 +798,7 @@ def punti_tls() -> list[dict]:
     e = os.environ
     host, porta, sni = config.sonda_se_stesso()
     opn = httpx.URL(e["OPNSENSE_URL"])
-    punti = [{"nome": "owlnest (pannello)", "host": host, "porta": porta, "sni": sni},
+    punti = [{"nome": f"{config.ident()} (pannello)", "host": host, "porta": porta, "sni": sni},
              {"nome": "OPNsense (GUI)", "host": opn.host, "porta": opn.port or 443, "sni": opn.host}]
     if e.get("OPENWISP_URL"):
         api = httpx.URL(e["OPENWISP_URL"])
@@ -970,7 +973,7 @@ async def api_ospiti(request: Request):
     g = await ow.gruppo(GRUPPO_WIFI)
     tid = await ow.template_id(TEMPLATE_OSPITI)
     c = g.get("context") or {}
-    ssid, chiave = c.get("owlnest_ospiti_ssid", ""), c.get("owlnest_ospiti_key", "")
+    ssid, chiave = c.get(K_ospiti_ssid, ""), c.get(K_ospiti_key, "")
     return {"attiva": tid in (g.get("templates") or []), "ssid": ssid, "chiave": chiave,
             "qr": qr_svg(qr_wifi(ssid, chiave)) if ssid and chiave else None}
 
@@ -983,16 +986,16 @@ async def api_ospiti_imposta(request: Request):
     g = await ow.gruppo(GRUPPO_WIFI)
     tid = await ow.template_id(TEMPLATE_OSPITI)
     vecchio = g.get("context") or {}
-    ssid = valida_ssid(dati.get("ssid") or vecchio.get("owlnest_ospiti_ssid", ""))
-    chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get("owlnest_ospiti_key", "")
-    if ssid == vecchio.get("owlnest_ssid"):
+    ssid = valida_ssid(dati.get("ssid") or vecchio.get(K_ospiti_ssid, ""))
+    chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get(K_ospiti_key, "")
+    if ssid == vecchio.get(K_ssid):
         raise HTTPException(400, "La rete ospiti deve avere un nome diverso da quella principale")
     attiva = bool(dati.get("attiva"))
     templates = [t for t in (g.get("templates") or []) if t != tid] + ([tid] if attiva else [])
-    dettagli = {"attiva": attiva, "ssid": ssid, "password_cambiata": chiave != vecchio.get("owlnest_ospiti_key")}
+    dettagli = {"attiva": attiva, "ssid": ssid, "password_cambiata": chiave != vecchio.get(K_ospiti_key)}
 
     async def fn():
-        await ow.imposta_contesto(g, {**vecchio, "owlnest_ospiti_ssid": ssid, "owlnest_ospiti_key": chiave}, templates)
+        await ow.imposta_contesto(g, {**vecchio, K_ospiti_ssid: ssid, K_ospiti_key: chiave}, templates)
         stato["openwisp"] = await ow.dispositivi()
         return {}
 
@@ -1016,7 +1019,7 @@ async def api_ap_nuovo(request: Request):
             token_ap.pop(t)
     t = secrets.token_urlsafe(18)
     hub = config.url_per_ap()
-    script = script_installa_ap(url_hub=hub, token=t, acl_json=(BASE / "owlnest.acl.json").read_text(),
+    script = script_installa_ap(url_hub=hub, token=t, acl_json=config.adatta((BASE / "owlnest.acl.json").read_text()),
                                 hub_user=e["UBUS_HUB_USER"], hub_password=e["UBUS_HUB_PASSWORD"],
                                 openwisp_url=config.openwisp_agent_url(), rebind=config.openwisp_dominio_rebind(),
                                 shared_secret=e["OPENWISP_SHARED_SECRET"],

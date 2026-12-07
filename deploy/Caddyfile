@@ -1,10 +1,10 @@
 {
 	admin off
 	# Clients that connect by IP send no SNI; behind Docker Caddy sees the container IP, not the host one.
-	default_sni {$OWLNEST_DOMAIN}
+	default_sni {$OWLNEST_DEFAULT_SNI}
 }
 
-{$OWLNEST_DOMAIN} {
+{$OWLNEST_DOMAIN} {$OWLNEST_ALIASES} {
 	tls internal
 	encode gzip
 	header {

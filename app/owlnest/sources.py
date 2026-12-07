@@ -5,6 +5,7 @@ import logging
 
 import httpx
 
+from . import config
 from .merge import banda
 
 log = logging.getLogger("owlnest.sources")
@@ -118,7 +119,7 @@ class UbusAP:
 
     async def firmware(self, azione: str) -> str:
         """Lancia /etc/owlnest/firmware.sh (controlla | aggiorna | stato): l'unico comando che l'ACL permette."""
-        r = await self.call("file", "exec", {"command": "/etc/owlnest/firmware.sh", "params": [azione]}, timeout=20)
+        r = await self.call("file", "exec", {"command": f"/etc/{config.ident()}/firmware.sh", "params": [azione]}, timeout=20)
         if r.get("code") != 0:
             raise RuntimeError((r.get("stderr") or "firmware.sh fallito").strip())
         return r.get("stdout") or ""

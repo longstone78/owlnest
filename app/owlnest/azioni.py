@@ -12,12 +12,13 @@ import logging
 import re
 import socket
 
+from . import config
 from .sources import OPNsense
 
 log = logging.getLogger("owlnest.azioni")
 
-ALIAS_BLOCCATI = "owlnest_bloccati"
-DESCR_REGOLA = "owlnest: dispositivi bloccati (niente Internet, LAN sì)"
+ALIAS_BLOCCATI = f"{config.ident_var()}_bloccati"
+DESCR_REGOLA = f"{config.ident()}: dispositivi bloccati (niente Internet, LAN sì)"
 NOME_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 
@@ -120,7 +121,7 @@ class Scrittura:
     async def imposta_host(self, mac: str, nome: str, ip: str | None) -> dict:
         """Crea o aggiorna l'host Dnsmasq del MAC: nome (DNS) e, se dato, IP fisso (prenotazione DHCP)."""
         h = await self._host_per_mac(mac)
-        dati = {"host": nome, "hwaddr": mac, "ip": ip or "", "descr": "gestito da owlnest"}
+        dati = {"host": nome, "hwaddr": mac, "ip": ip or "", "descr": f"gestito da {config.ident()}"}
         if h:
             await self.post(f"dnsmasq/settings/set_host/{h['uuid']}", {"host": dati})
         else:
@@ -156,7 +157,7 @@ class Scrittura:
         if not await self.uuid_alias():
             await self.post("firewall/alias/add_item", {"alias": {
                 "enabled": "1", "name": ALIAS_BLOCCATI, "type": "host", "content": "",
-                "description": "owlnest: IP dei dispositivi senza Internet (gestito da owlnest)"}})
+                "description": f"{config.ident()}: IP dei dispositivi senza Internet (gestito da {config.ident()})"}})
             await self.post("firewall/alias/reconfigure")
             fatto.append("alias creato")
         regole = await self.opn.rows("firewall/filter/search_rule")

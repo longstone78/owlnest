@@ -12,9 +12,10 @@ import re
 import qrcode
 import qrcode.image.svg
 
+from . import config
 from .azioni import ErroreAzione, Scrittura
 
-PREFISSO_INOLTRO = "owlnest: "
+PREFISSO_INOLTRO = f"{config.ident()}: "
 PROTOCOLLI = ("tcp", "udp", "tcp/udp")
 NOME_VPN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
 
