@@ -1,0 +1,47 @@
+# Access points (OpenWrt)
+
+Tested with OpenWrt 25.12 (x86 VMs with `mac80211_hwsim` and real hardware). The APs are "dumb" access points:
+static IP on the LAN, DHCP off, routing done by OPNsense.
+
+Packages: `rpcd`, `uhttpd-mod-ubus` (present by default), `wpad-openssl` or `wpad-mbedtls` (full version, for
+802.11r/k/v), `owut` (firmware updates, default in 25.12). With OpenWISP also `openwisp-config` and
+`openwisp-monitoring`.
+
+## Adding an access point
+
+**With OpenWISP:** in owlnest, *Wi‑Fi and access points → Add an access point → Create the install command*,
+then paste the command into an SSH session on the AP as root. The command is valid for 30 minutes and only once;
+it checks its own SHA-256. The script installs the OpenWISP agent, the local CA, the rpcd user and ACL for owlnest
+and `/etc/owlnest/firmware.sh`, then registers the AP. Then press *Add to home Wi‑Fi*.
+
+**Without OpenWISP:** from the owlnest folder
+
+```bash
+ap/setup-ap.sh root@192.168.1.11 read,act
+```
+
+and add the AP to `config/aps.json` (see `config/aps.example.json`), then `docker compose restart owlnest`.
+`read` gives only reading; `act` adds the instant actions (move or disconnect a client, scan, reboot, firmware).
+
+## What owlnest may do on an AP
+
+The ACL `app/owlnest/owlnest.acl.json` lists every ubus call. The only command it may run is
+`/etc/owlnest/firmware.sh controlla|aggiorna|stato` (check, upgrade, status), which wraps `owut`. Any other
+`file exec` is refused by rpcd.
+
+## HTTPS
+
+Out of the box uhttpd has a self-signed certificate. To use the local CA (the private key stays on the AP):
+
+```bash
+CA_DIR=… tools/https-ap.sh ap-living-room 192.168.1.11
+```
+
+It re-signs the AP certificate, checks it, switches owlnest to `https://` for that AP and turns on the HTTP → HTTPS
+redirect.
+
+## Firmware updates
+
+*Updates and backups → Check / Update*. `owut` asks sysupgrade.openwrt.org for an image with the same packages,
+verifies and installs it; the configuration is kept and the AP reboots (a few minutes without its Wi‑Fi).
+Updating needs a fresh 2FA code. It depends on the public ASU service.

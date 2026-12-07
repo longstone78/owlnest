@@ -1,0 +1,24 @@
+[Unit]
+Description=owlnest (one panel for OPNsense, OpenWrt and OpenWISP)
+# Install without Docker: code in /opt/owlnest/app, venv in /opt/owlnest/venv, settings in /opt/owlnest/.env,
+# a reverse proxy with TLS in front (see deploy/Caddyfile, upstream 127.0.0.1:8000).
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=owlnest
+Group=owlnest
+WorkingDirectory=/opt/owlnest/app
+EnvironmentFile=/opt/owlnest/.env
+Environment=OWLNEST_CONF=/opt/owlnest/aps.json
+ExecStart=/opt/owlnest/venv/bin/uvicorn owlnest.main:app --host 127.0.0.1 --port 8000 --proxy-headers --no-access-log
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/opt/owlnest
+ReadWritePaths=/opt/owlnest/data
+
+[Install]
+WantedBy=multi-user.target

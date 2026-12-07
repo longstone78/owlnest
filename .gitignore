@@ -1,0 +1,17 @@
+# secrets and local state: never commit
+.env
+.env.*
+!.env.example
+config/*
+!config/aps.example.json
+data/
+*.pem
+*.key
+*.crt
+*.csr
+totp*.svg
+# python
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/

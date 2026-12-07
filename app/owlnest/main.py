@@ -1,0 +1,1105 @@
+"""owlnest: pannello unico di rete. Fase 2: modifiche su OPNsense con 2FA e registro; 2b: porte, VPN, aggiornamenti, backup."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from urllib.parse import parse_qs
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import totp
+from .azioni import ErroreAzione, Scrittura, valida_ip_lan, valida_mac, valida_nome
+from .merge import qualita_segnale, unisci_dispositivi
+from .registro import Registro
+from .servizi import (PROTOCOLLI, VPN, Inoltri, Sistema, qr_svg, valida_descrizione, valida_nome_vpn,
+                      valida_porta)
+from . import certificati as cert
+from . import config
+from . import firmware as fw
+from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
+                        valida_orari, valida_servizi)
+from .sources import AdGuard, OPNsense, OpenWISP, UbusAP
+from .wifi import GRUPPO_WIFI, qr_wifi, riassumi_scansione, trova_cliente, valida_chiave, valida_ssid
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("owlnest")
+
+BASE = Path(__file__).parent
+CONF = config.conf_ap()
+SESSIONE_ORE = 12
+
+stato: dict = {"opnsense": None, "dispositivi_opn": None, "discovery": [], "ap": {}, "openwisp": [],
+               "errori": {}, "aggiornato": {}, "traffico": {}, "nomi_dns": {}, "certificati": []}
+sessioni: dict[str, tuple[str, float]] = {}  # token -> (utente, scadenza)
+tentativi: dict[str, list[float]] = {}
+codici_usati: dict[str, float] = {}  # un codice TOTP vale una volta sola
+ctx: dict = {}
+
+
+def verifica_password(pw: str) -> bool:
+    # OWLNEST_ADMIN_HASH = scrypt:<sale hex>:<hash hex>
+    try:
+        _, sale, h = os.environ["OWLNEST_ADMIN_HASH"].split(":")
+    except (KeyError, ValueError):
+        return False
+    calc = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(sale), n=2**14, r=8, p=1, dklen=32)
+    return hmac.compare_digest(calc.hex(), h)
+
+
+def _errore(nome: str, e: Exception | None) -> None:
+    if e is None:
+        stato["errori"].pop(nome, None)
+    else:
+        stato["errori"][nome] = f"{type(e).__name__}: {e}"[:300]
+        log.warning("%s: %s", nome, e)
+
+
+async def ciclo(nome: str, intervallo: float, fn, ritardo: float = 0) -> None:
+    await asyncio.sleep(ritardo)
+    while True:
+        try:
+            await fn()
+            _errore(nome, None)
+            stato["aggiornato"][nome] = time.time()
+        except Exception as e:  # una sorgente giù non deve fermare le altre
+            _errore(nome, e)
+        await asyncio.sleep(intervallo)
+
+
+def _calcola_traffico(contatori: dict) -> None:
+    adesso = time.time()
+    for nome, v in contatori.items():
+        try:
+            rx, tx = int(v["bytes received"]), int(v["bytes transmitted"])
+        except (KeyError, ValueError):
+            continue
+        prec = stato["traffico"].get(nome)
+        if prec and adesso > prec["t"] and rx >= prec["rx"] and tx >= prec["tx"]:
+            dt = adesso - prec["t"]
+            giu, su = (rx - prec["rx"]) * 8 / dt, (tx - prec["tx"]) * 8 / dt
+        else:
+            giu = su = None
+        stato["traffico"][nome] = {"t": adesso, "rx": rx, "tx": tx, "giu_bps": giu, "su_bps": su}
+
+
+def avvia_ap(nome: str, url: str) -> None:
+    """Crea il client ubus di un AP e il suo ciclo di lettura ogni 5 s (anche per AP aggiunti a caldo)."""
+    e = os.environ
+    ap = UbusAP(nome, url, e["UBUS_HUB_USER"], e["UBUS_HUB_PASSWORD"], config.ca_casa())
+    ctx["aps"][nome] = ap
+
+    async def f():
+        try:
+            stato["ap"][ap.nome] = await ap.stato()
+        except Exception:
+            stato["ap"][ap.nome] = {"nome": ap.nome, "online": False, "radio": [], "clienti": []}
+            ap.sid = None
+            raise
+    ctx["compiti"].append(asyncio.create_task(ciclo(f"ap:{nome}", 5, f)))
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    e = os.environ
+    opn = OPNsense(e["OPNSENSE_URL"], e["OPNSENSE_KEY"], e["OPNSENSE_SECRET"], config.opnsense_ca())
+    ow = OpenWISP(e["OPENWISP_URL"], e["OPENWISP_TOKEN"], config.ca_casa()) if e.get("OPENWISP_TOKEN") else None
+    ctx["scr"] = Scrittura(opn, config.dns_prova())
+    ctx["reg"] = Registro(config.db())
+    ctx["inoltri"] = Inoltri(ctx["scr"])
+    ctx["vpn"] = VPN(ctx["scr"], e.get("OWLNEST_WG_ENDPOINT", ""))
+    ctx["sistema"] = Sistema(ctx["scr"])
+    ctx["trust"] = cert.Trust(ctx["scr"])
+    ctx["ow"] = ow
+    ctx["adguard"] = AdGuard(e["ADGUARD_URL"], e["ADGUARD_USER"], e["ADGUARD_PASSWORD"]) if e.get("ADGUARD_PASSWORD") else None
+    ctx["aps"] = {}
+    ctx["compiti"] = compiti = []
+    for a in json.loads(CONF.read_text())["ap"] + ctx["reg"].ap_aggiunti():
+        avvia_ap(a["nome"], a["url"])
+
+    async def f_opn_stato():
+        s = await opn.stato()
+        _calcola_traffico(s["traffico"])
+        stato["opnsense"] = s
+
+    async def f_opn_disp():
+        stato["dispositivi_opn"] = await opn.dispositivi()
+
+    async def f_discovery():
+        stato["discovery"] = await opn.discovery()
+
+    async def f_nomi():
+        # Nomi dal DNS di OPNsense (dnsmasq) per chi non ne ha uno da lease o host statici.
+        disp = unisci_dispositivi(**(stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}),
+                                  discovery=stato["discovery"], wifi_clients=[])
+        ips = sorted({x["ip"] for x in disp if x["ip"] and x["nome"] in (x["mac"], x["produttore"])})
+        nomi = {}
+        for i in range(0, len(ips), 20):
+            nomi.update(await opn.nomi_inversi(ips[i:i + 20]))
+        stato["nomi_dns"] = nomi
+
+    async def f_blocchi():
+        await allinea_blocchi()
+
+    async def f_ow():
+        stato["openwisp"] = await ow.dispositivi()
+        if not ctx.get("gruppo_wifi_id"):
+            ctx["gruppo_wifi_id"] = (await ow.gruppo(GRUPPO_WIFI))["id"]
+
+    async def f_adguard():
+        await allinea_adguard()
+
+    async def f_openwrt():
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.get("https://downloads.openwrt.org/.versions.json")
+            r.raise_for_status()
+            stato["openwrt_stabile"] = r.json().get("stable_version")
+
+    async def f_certificati():
+        stato["certificati"] = [{"nome": c["nome"], "giorni": c["giorni"], "stato": c["stato"]}
+                                for c in await tutti_i_certificati() if c["stato"] in ("presto", "scaduto")]
+
+    compiti += [
+        asyncio.create_task(ciclo("certificati", 6 * 3600, f_certificati, ritardo=40)),
+        asyncio.create_task(ciclo("opnsense", 10, f_opn_stato)),
+        asyncio.create_task(ciclo("opnsense-dispositivi", 15, f_opn_disp)),
+        asyncio.create_task(ciclo("opnsense-discovery", 120, f_discovery)),
+        asyncio.create_task(ciclo("opnsense-nomi", 120, f_nomi, ritardo=20)),
+        asyncio.create_task(ciclo("blocchi", 30, f_blocchi, ritardo=25)),
+        asyncio.create_task(ciclo("openwrt-versioni", 6 * 3600, f_openwrt, ritardo=30)),
+    ]
+    if ctx["adguard"]:
+        compiti.append(asyncio.create_task(ciclo("adguard", 60, f_adguard, ritardo=35)))
+    if ow:
+        compiti.append(asyncio.create_task(ciclo("openwisp", 30, f_ow)))
+    yield
+    for t in compiti:
+        t.cancel()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(ErroreAzione)
+async def _errore_azione(request: Request, e: ErroreAzione):
+    return JSONResponse({"detail": str(e)}, status_code=400)
+
+
+def utente(request: Request) -> str:
+    t = request.cookies.get("owlnest") or ""
+    u, scad = sessioni.get(t, ("", 0.0))
+    if scad < time.time():
+        sessioni.pop(t, None)
+        raise HTTPException(401, "accesso richiesto")
+    return u
+
+
+def ip_client(request: Request) -> str:
+    return request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+
+
+def scrittura(request: Request) -> str:
+    """Per le richieste che modificano: sessione valida + intestazione anti-CSRF."""
+    u = utente(request)
+    if request.headers.get("x-owlnest") != "1":
+        raise HTTPException(403, "richiesta non valida")
+    return u
+
+
+@app.post("/api/login")
+async def login(request: Request, response: Response):
+    ip = ip_client(request)
+    adesso = time.time()
+    recenti = [x for x in tentativi.get(ip, []) if adesso - x < 300]
+    if len(recenti) >= 5:
+        raise HTTPException(429, "Troppi tentativi: riprova tra qualche minuto")
+    dati = await request.json()
+    segreto = os.environ.get("OWLNEST_TOTP_SECRET", "")
+    cod = str(dati.get("codice", "")).strip()
+    ok = (dati.get("utente") == os.environ.get("OWLNEST_ADMIN_USER", "admin")
+          and verifica_password(dati.get("password", ""))
+          and bool(segreto) and totp.verifica(segreto, cod) and cod not in codici_usati)
+    if not ok:
+        tentativi[ip] = recenti + [adesso]
+        await asyncio.sleep(1)
+        raise HTTPException(401, "Utente, password o codice errati")
+    tentativi.pop(ip, None)
+    for c, ts in list(codici_usati.items()):
+        if adesso - ts > 120:
+            codici_usati.pop(c)
+    codici_usati[cod] = adesso
+    t = secrets.token_urlsafe(32)
+    sessioni[t] = (dati["utente"], adesso + SESSIONE_ORE * 3600)
+    response.set_cookie("owlnest", t, httponly=True, secure=True, samesite="strict", max_age=SESSIONE_ORE * 3600)
+    return {"ok": True}
+
+
+@app.post("/api/logout")
+async def logout(request: Request, response: Response):
+    sessioni.pop(request.cookies.get("owlnest", ""), None)
+    response.delete_cookie("owlnest")
+    return {"ok": True}
+
+
+def _wan(s: dict | None) -> dict:
+    if not s:
+        return {}
+    w = next((x for x in s["interfacce"] if x.get("identifier") == "wan"), {})
+    t = stato["traffico"].get("wan", {})
+    return {"stato": w.get("status"), "ip": w.get("addr4"), "gateway": (w.get("gateways") or [None])[0],
+            "tipo": w.get("link_type"), "giu_bps": t.get("giu_bps"), "su_bps": t.get("su_bps")}
+
+
+@app.get("/api/salute")
+async def api_salute():
+    """Health check without login (Docker HEALTHCHECK): only says the process answers."""
+    return {"ok": True}
+
+
+@app.get("/api/stato")
+async def api_stato(request: Request):
+    utente(request)
+    opn = stato["opnsense"]
+    aps = list(stato["ap"].values())
+    disp = dispositivi_correnti()
+    bloccati = ctx["reg"].bloccati()
+    profili = ctx["reg"].profili()
+    pausa = ctx.get("pausa") or set()
+    for x in disp:
+        x["bloccato"] = x["mac"] in bloccati
+        p = profili.get(x["mac"])
+        x["profilo"] = {"protezione": p["protezione"], "servizi": len(p["servizi"]), "orari": descrivi_orari(p["orari"]),
+                        "in_pausa": x["mac"] in pausa} if p else None
+        if x["wifi"]:
+            x["wifi"]["tacche"] = qualita_segnale(x["wifi"].get("signal"))
+    ow = {x["nome"]: x for x in stato["openwisp"]}
+    for a in aps:
+        a["openwisp"] = ow.get(a.get("hostname") or a["nome"]) or ow.get(a["nome"])
+        a["nel_gruppo_wifi"] = bool(a["openwisp"] and ctx.get("gruppo_wifi_id") and a["openwisp"].get("gruppo") == ctx["gruppo_wifi_id"])
+    router = None
+    if opn:
+        mem = opn["risorse"].get("memory", {})
+        router = {"nome": opn["info"].get("name"), "versione": (opn["info"].get("versions") or [""])[0],
+                  "uptime": opn["tempo"].get("uptime"), "carico": opn["tempo"].get("loadavg"),
+                  "ram_usata_mb": mem.get("used_frmt"), "ram_totale_mb": mem.get("total_frmt")}
+    return JSONResponse({
+        "internet": _wan(opn),
+        "router": router,
+        "dispositivi": disp,
+        "ap": sorted(aps, key=lambda a: a["nome"]),
+        "openwisp": stato["openwisp"],
+        "errori": stato["errori"],
+        "certificati": stato["certificati"],
+        "aggiornato": stato["aggiornato"],
+        "adesso": time.time(),
+    })
+
+
+def dispositivi_correnti() -> list[dict]:
+    d_opn = stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}
+    clienti = [c for a in stato["ap"].values() for c in a.get("clienti", [])]
+    return unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
+
+
+def rete_lan() -> str:
+    for x in (stato["opnsense"] or {}).get("interfacce", []):
+        if x.get("identifier") == "lan" and x.get("addr4"):
+            return x["addr4"]
+    raise ErroreAzione("rete LAN di OPNsense non ancora letta: riprova tra qualche secondo")
+
+
+def in_pausa_adesso() -> set[str]:
+    """MAC che in questo momento sono in un periodo senza Internet. Annota nel registro ogni cambio."""
+    adesso = datetime.now()
+    profili = ctx["reg"].profili()
+    pausa = {m for m, p in profili.items() if p["orari"] and in_pausa(p["orari"], adesso)}
+    prima = ctx.get("pausa")
+    if prima is not None:
+        for m in pausa - prima:
+            ctx["reg"].annota(utente="orario", ip="-", azione="inizio pausa Internet", oggetto=m,
+                              dettagli={"nome": profili[m]["nome"], "orari": descrivi_orari(profili[m]["orari"])}, esito="ok")
+        for m in prima - pausa:
+            ctx["reg"].annota(utente="orario", ip="-", azione="fine pausa Internet", oggetto=m,
+                              dettagli={"nome": (profili.get(m) or {}).get("nome")}, esito="ok")
+    ctx["pausa"] = pausa
+    return pausa
+
+
+async def allinea_adguard() -> dict:
+    """Porta i client di AdGuard "owlnest <mac>" ai profili e agli IP attuali dei dispositivi."""
+    ag: AdGuard | None = ctx.get("adguard")
+    if not ag or stato["dispositivi_opn"] is None:
+        return {}
+    per_mac = {x["mac"]: x["ip"] for x in dispositivi_correnti()}
+    attuali = {c["name"]: c for c in await ag.clienti() if c.get("name", "").startswith("owlnest ")}
+    voluti = {}
+    for m, p in ctx["reg"].profili().items():
+        nome = NOME_ADGUARD.format(mac=m)
+        if not (p["protezione"] or p["servizi"]):
+            continue
+        ip = per_mac.get(m) or ((attuali.get(nome) or {}).get("ids") or [None])[0]
+        if ip:
+            voluti[nome] = client_adguard(m, ip, p["protezione"], p["servizi"])
+    fatto = {"aggiunti": [], "aggiornati": [], "tolti": []}
+    for nome, d in voluti.items():
+        if nome not in attuali:
+            await ag.aggiungi(d)
+            fatto["aggiunti"].append(nome)
+        elif not uguali_adguard(attuali[nome], d):
+            await ag.aggiorna(nome, d)
+            fatto["aggiornati"].append(nome)
+    for nome in set(attuali) - set(voluti):
+        await ag.elimina(nome)
+        fatto["tolti"].append(nome)
+    if any(fatto.values()):
+        log.info("AdGuard allineato: %s", fatto)
+    return fatto
+
+
+async def allinea_blocchi() -> dict:
+    """Porta l'alias owlnest_bloccati agli IP attuali dei MAC bloccati. Ritorna nuovi IP e revisione."""
+    if stato["dispositivi_opn"] is None:
+        return {}
+    scr: Scrittura = ctx["scr"]
+    per_mac = {x["mac"]: x["ip"] for x in dispositivi_correnti()}
+    pausa = in_pausa_adesso()
+    voluti = sorted({per_mac[m] for m in set(ctx["reg"].bloccati()) | pausa if per_mac.get(m)})
+    attuali = sorted(await scr.contenuto_alias())
+    if voluti == attuali:
+        return {}
+    nuovi = [ip for ip in voluti if ip not in attuali]
+
+    async def fn():
+        await scr.imposta_alias(voluti)
+        chiuse = 0
+        for ip in nuovi:
+            chiuse += await scr.chiudi_connessioni(ip)
+        return {"alias": voluti, "connessioni_chiuse": chiuse}
+
+    r = await scr.in_sicurezza("allineamento blocchi", fn)
+    log.info("blocchi allineati: %s", r)
+    return {"nuovi_ip_bloccati": nuovi, "revisione_prima": r.get("revisione_prima")}
+
+
+async def esegui(request: Request, u: str, azione: str, oggetto: str, dettagli: dict, fn) -> dict:
+    """Esegue un'azione e la scrive nel registro, sia se riesce sia se fallisce."""
+    reg: Registro = ctx["reg"]
+    try:
+        r = await fn()
+    except (ErroreAzione, HTTPException) as e:
+        msg = e.detail if isinstance(e, HTTPException) else str(e)
+        reg.annota(utente=u, ip=ip_client(request), azione=azione, oggetto=oggetto, dettagli=dettagli, esito="errore", errore=msg)
+        raise HTTPException(400, msg) from e
+    except Exception as e:
+        log.exception("%s %s", azione, oggetto)
+        reg.annota(utente=u, ip=ip_client(request), azione=azione, oggetto=oggetto, dettagli=dettagli, esito="errore", errore=str(e)[:300])
+        raise HTTPException(500, f"Errore imprevisto: {e}") from e
+    reg.annota(utente=u, ip=ip_client(request), azione=azione, oggetto=oggetto, dettagli=dettagli, esito="ok",
+               revisione_prima=(r or {}).get("revisione_prima"))
+    return r or {}
+
+
+@app.post("/api/dispositivo/{mac}/nome")
+async def api_nome(mac: str, request: Request):
+    u = scrittura(request)
+    mac = valida_mac(mac)
+    dati = await request.json()
+    nome = valida_nome(dati.get("nome", ""))
+    ip = None
+    if dati.get("ip_fisso"):
+        ip = valida_ip_lan(dati.get("ip", ""), rete_lan())
+        altro = next((x for x in dispositivi_correnti() if x["ip"] == ip and x["mac"] != mac), None)
+        if altro:
+            raise HTTPException(400, f"L'IP {ip} è già usato da {altro['nome']} ({altro['mac']})")
+    scr: Scrittura = ctx["scr"]
+
+    async def fn():
+        r = await scr.in_sicurezza(f"nome {mac}", lambda: scr.imposta_host(mac, nome, ip))
+        stato["dispositivi_opn"] = await scr.opn.dispositivi()
+        return r
+
+    r = await esegui(request, u, "nome e IP fisso" if ip else "nome", mac, {"nome": nome, "ip": ip}, fn)
+    return {"ok": True, "esito": r.get("esito")}
+
+
+@app.post("/api/dispositivo/{mac}/blocco")
+async def api_blocco(mac: str, request: Request):
+    u = scrittura(request)
+    mac = valida_mac(mac)
+    dati = await request.json()
+    blocca = bool(dati.get("bloccato"))
+    reg: Registro = ctx["reg"]
+    disp = next((x for x in dispositivi_correnti() if x["mac"] == mac), None)
+    nome = disp["nome"] if disp else mac
+    if blocca and disp and disp["ip"] and disp["ip"].split(".")[-1] == "1" and disp["ip"] == rete_lan().split("/")[0]:
+        raise HTTPException(400, "Non si può bloccare il router")
+
+    async def fn():
+        prima = reg.bloccati()
+        if blocca:
+            reg.blocca(mac, nome)
+        else:
+            reg.sblocca(mac)
+        try:
+            r = await allinea_blocchi()
+        except Exception:
+            # Ripristina l'elenco: il database deve dire la verità su cosa è bloccato.
+            if blocca and mac not in prima:
+                reg.sblocca(mac)
+            elif not blocca and mac in prima:
+                reg.blocca(mac, prima[mac]["nome"] or nome)
+            raise
+        return {"esito": "ok", **r}
+
+    await esegui(request, u, "blocca Internet" if blocca else "sblocca Internet", mac, {"nome": nome}, fn)
+    return {"ok": True}
+
+
+@app.get("/api/registro")
+async def api_registro(request: Request):
+    utente(request)
+    return {"azioni": ctx["reg"].ultime(200)}
+
+
+def conferma_codice(request: Request, dati: dict) -> None:
+    """Per le azioni delicate (VPN, aggiornamento, backup): serve un codice 2FA nuovo, anche da loggati."""
+    ip = ip_client(request)
+    adesso = time.time()
+    recenti = [x for x in tentativi.get(ip, []) if adesso - x < 300]
+    if len(recenti) >= 5:
+        raise HTTPException(429, "Troppi tentativi: riprova tra qualche minuto")
+    cod = str(dati.get("codice", "")).strip().replace(" ", "")
+    segreto = os.environ.get("OWLNEST_TOTP_SECRET", "")
+    if not (segreto and totp.verifica(segreto, cod) and cod not in codici_usati):
+        tentativi[ip] = recenti + [adesso]
+        raise HTTPException(400, "Codice dell'app di autenticazione errato o già usato")
+    codici_usati[cod] = adesso
+
+
+# --- porte aperte -------------------------------------------------------------
+@app.get("/api/inoltri")
+async def api_inoltri(request: Request):
+    utente(request)
+    return {"inoltri": await ctx["inoltri"].elenco()}
+
+
+@app.post("/api/inoltri")
+async def api_inoltro_nuovo(request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    mac = valida_mac(dati.get("mac", ""))
+    proto = str(dati.get("protocollo", "")).lower()
+    if proto not in PROTOCOLLI:
+        raise HTTPException(400, "Protocollo non valido")
+    est = valida_porta(dati.get("porta_esterna"))
+    interna = valida_porta(dati.get("porta_interna") or est)
+    descr = valida_descrizione(dati.get("descrizione", ""))
+    disp = next((x for x in dispositivi_correnti() if x["mac"] == mac), None)
+    if not disp or not disp.get("ip"):
+        raise HTTPException(400, "Dispositivo sconosciuto o senza indirizzo IP")
+    if not disp.get("ip_fisso"):
+        raise HTTPException(400, f"Prima dai un IP fisso a {disp['nome']} (Rete domestica → dispositivo): "
+                                 "altrimenti la porta si perde quando l'IP cambia")
+    if disp["ip"] == rete_lan().split("/")[0]:
+        raise HTTPException(400, "Non si può inoltrare una porta al router stesso")
+    inol: Inoltri = ctx["inoltri"]
+    riservate = {}
+    try:
+        srv = await ctx["vpn"].server()
+        riservate[int(srv["porta"])] = f"dalla VPN WireGuard ({srv['nome']})"
+    except (ErroreAzione, TypeError, ValueError):
+        pass
+    if c := await inol.conflitto(proto, est, riservate):
+        raise HTTPException(400, f"Non posso: {c}")
+    scr: Scrittura = ctx["scr"]
+    dettagli = {"nome": disp["nome"], "ip": disp["ip"], "protocollo": proto, "porta_esterna": est,
+                "porta_interna": interna, "descrizione": descr}
+
+    async def fn():
+        return await scr.in_sicurezza(f"apri porta {est}", lambda: inol.aggiungi(
+            protocollo=proto, porta_esterna=est, ip=disp["ip"], porta_interna=interna, descrizione=descr))
+
+    await esegui(request, u, "apri porta", f"{proto.upper()} {est}", dettagli, fn)
+    return {"ok": True}
+
+
+@app.post("/api/inoltri/{uuid}/{azione}")
+async def api_inoltro_azione(uuid: str, azione: str, request: Request):
+    u = scrittura(request)
+    inol: Inoltri = ctx["inoltri"]
+    scr: Scrittura = ctx["scr"]
+    if azione == "elimina":
+        fn_mod, nome = (lambda: inol.elimina(uuid)), "chiudi porta"
+    elif azione == "attivo":
+        attivo = bool((await request.json()).get("attivo"))
+        fn_mod, nome = (lambda: inol.attiva(uuid, attivo)), "riattiva porta" if attivo else "sospendi porta"
+    else:
+        raise HTTPException(404, "azione sconosciuta")
+
+    r = await inol.regola(uuid)
+    oggetto = f"{r['protocollo'].upper()} {r['porta_esterna']}"
+
+    async def fn():
+        return await scr.in_sicurezza(f"{nome} {oggetto}", fn_mod)
+
+    await esegui(request, u, nome, oggetto, {"descrizione": r["descrizione"], "ip": r["ip"]}, fn)
+    return {"ok": True}
+
+
+# --- VPN ------------------------------------------------------------------------
+@app.get("/api/vpn")
+async def api_vpn(request: Request):
+    utente(request)
+    return await ctx["vpn"].stato()
+
+
+@app.post("/api/vpn")
+async def api_vpn_nuovo(request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    conferma_codice(request, dati)
+    nome = valida_nome_vpn(dati.get("nome", ""))
+    tutto = bool(dati.get("tutto_traffico"))
+    vpn: VPN = ctx["vpn"]
+    scr: Scrittura = ctx["scr"]
+    lan = rete_lan()
+    risultato: dict = {}
+
+    async def fn():
+        r = await scr.in_sicurezza(f"VPN {nome}", lambda: vpn.aggiungi(nome, tutto, lan))
+        risultato.update(r)
+        return {k: v for k, v in r.items() if not k.startswith("_")}
+
+    await esegui(request, u, "nuovo dispositivo VPN", nome, {"tutto_traffico": tutto}, fn)
+    conf = risultato["_conf"]
+    return {"ok": True, "nome": nome, "indirizzo": risultato.get("indirizzo"), "conf": conf, "qr": qr_svg(conf)}
+
+
+@app.post("/api/vpn/{uuid}/{azione}")
+async def api_vpn_azione(uuid: str, azione: str, request: Request):
+    u = scrittura(request)
+    vpn: VPN = ctx["vpn"]
+    scr: Scrittura = ctx["scr"]
+    if azione == "elimina":
+        fn_mod, nome = (lambda: vpn.elimina(uuid)), "elimina dispositivo VPN"
+    elif azione == "attivo":
+        attivo = bool((await request.json()).get("attivo"))
+        fn_mod, nome = (lambda: vpn.attiva(uuid, attivo)), "riattiva dispositivo VPN" if attivo else "sospendi dispositivo VPN"
+    else:
+        raise HTTPException(404, "azione sconosciuta")
+
+    c = await vpn.cliente(uuid)
+
+    async def fn():
+        return await scr.in_sicurezza(f"{nome} {c.get('name')}", fn_mod)
+
+    await esegui(request, u, nome, c.get("name") or uuid, {"indirizzo": c.get("tunneladdress")}, fn)
+    return {"ok": True}
+
+
+# --- aggiornamenti e backup -----------------------------------------------------
+@app.get("/api/sistema")
+async def api_sistema(request: Request):
+    utente(request)
+    s: Sistema = ctx["sistema"]
+    ap = [{"nome": a["nome"], "online": a.get("online"), "versione": a.get("versione"), "modello": a.get("modello")}
+          for a in sorted(stato["ap"].values(), key=lambda a: a["nome"])]
+    stabile = stato.get("openwrt_stabile")
+    for a in ap:
+        m = re.search(r"OpenWrt (\d+\.\d+\.\d+)", a["versione"] or "")
+        a["ultima"] = stabile
+        a["da_aggiornare"] = bool(m and stabile and _ver(m[1]) < _ver(stabile))
+    return {"firmware": await s.firmware(), "revisioni": (await s.revisioni())[:30], "ap": ap}
+
+
+def _ver(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+
+@app.post("/api/sistema/cerca")
+async def api_sistema_cerca(request: Request):
+    scrittura(request)
+    await ctx["sistema"].cerca()
+    return {"ok": True}
+
+
+@app.post("/api/sistema/aggiorna")
+async def api_sistema_aggiorna(request: Request):
+    u = scrittura(request)
+    conferma_codice(request, await request.json())
+    s: Sistema = ctx["sistema"]
+    await esegui(request, u, "aggiorna OPNsense", "firmware", {}, s.aggiorna)
+    return {"ok": True}
+
+
+@app.post("/api/backup")
+async def api_backup(request: Request):
+    u = scrittura(request)
+    conferma_codice(request, await request.json())
+    s: Sistema = ctx["sistema"]
+    contenuto: dict = {}
+
+    async def fn():
+        contenuto["xml"], contenuto["nome"] = await s.scarica()
+        return {}
+
+    await esegui(request, u, "scarica backup", "config.xml", {}, fn)
+    nome = re.sub(r"[^A-Za-z0-9._-]", "_", contenuto["nome"])
+    return Response(contenuto["xml"], media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="{nome}"', "Cache-Control": "no-store"})
+
+
+# --- fase 3: Wi‑Fi centralizzato e azioni sugli AP ------------------------------
+def _ow() -> OpenWISP:
+    if not ctx.get("ow"):
+        raise HTTPException(400, "OpenWISP non configurato")
+    return ctx["ow"]
+
+
+async def _ubus(fn, *args):
+    """Esegue un'azione ubus traducendo gli errori dell'AP in messaggi per l'utente."""
+    try:
+        return await fn(*args)
+    except PermissionError as e:
+        raise ErroreAzione("Questo access point è in sola lettura per owlnest (manca il gruppo ACL owlnest-act)") from e
+    except (RuntimeError, OSError, httpx.HTTPError) as e:
+        raise ErroreAzione(f"L'access point non ha eseguito l'azione: {type(e).__name__} {e}") from e
+
+
+@app.get("/api/wifi")
+async def api_wifi(request: Request):
+    utente(request)
+    g = await _ow().gruppo(GRUPPO_WIFI)
+    c = g.get("context") or {}
+    ssid, chiave = c.get("owlnest_ssid", ""), c.get("owlnest_wifi_key", "")
+    membri = []
+    for d in stato["openwisp"]:
+        if d.get("gruppo") != g["id"]:
+            continue
+        a = stato["ap"].get(d["nome"]) or {}
+        membri.append({"nome": d["nome"], "config": d.get("config"), "online": a.get("online", False),
+                       "radio": [r for r in a.get("radio", []) if r.get("ssid") == ssid]})
+    return {"ssid": ssid, "chiave": chiave, "membri": membri, "qr": qr_svg(qr_wifi(ssid, chiave)) if ssid and chiave else None}
+
+
+@app.post("/api/wifi")
+async def api_wifi_imposta(request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    ssid = valida_ssid(dati.get("ssid", ""))
+    ow = _ow()
+    g = await ow.gruppo(GRUPPO_WIFI)
+    vecchio = g.get("context") or {}
+    chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get("owlnest_wifi_key", "")
+    if not chiave:
+        raise HTTPException(400, "Serve una password Wi‑Fi")
+    dettagli = {"ssid_prima": vecchio.get("owlnest_ssid"), "ssid": ssid,
+                "password_cambiata": chiave != vecchio.get("owlnest_wifi_key")}  # mai la password nel registro
+
+    async def fn():
+        await ow.imposta_contesto(g, {**vecchio, "owlnest_ssid": ssid, "owlnest_wifi_key": chiave})
+        stato["openwisp"] = await ow.dispositivi()
+        return {}
+
+    await esegui(request, u, "Wi‑Fi principale", GRUPPO_WIFI, dettagli, fn)
+    return {"ok": True}
+
+
+@app.post("/api/wifi/cliente/{mac}/{azione}")
+async def api_wifi_cliente(mac: str, azione: str, request: Request):
+    u = scrittura(request)
+    mac = valida_mac(mac)
+    c = trova_cliente(stato["ap"], mac)
+    if not c:
+        raise HTTPException(400, "Il dispositivo non è collegato a un access point gestito")
+    ap: UbusAP = ctx["aps"][c["ap"]]
+    disp = next((x for x in dispositivi_correnti() if x["mac"] == mac), None)
+    nome = disp["nome"] if disp else mac
+    if azione == "disconnetti":
+        dettagli = {"nome": nome, "ap": c["ap"], "iface": c["iface"]}
+
+        async def fn():
+            await _ubus(ap.disconnetti, c["iface"], mac)
+            return {}
+        titolo = "disconnetti dal Wi‑Fi"
+    elif azione == "sposta":
+        dati = await request.json()
+        dest_ap, dest_if = dati.get("ap"), dati.get("iface")
+        radio = next((r for r in (stato["ap"].get(dest_ap) or {}).get("radio", []) if r["iface"] == dest_if), None)
+        if not radio or dest_ap not in ctx["aps"]:
+            raise HTTPException(400, "Destinazione sconosciuta")
+        if (dest_ap, dest_if) == (c["ap"], c["iface"]):
+            raise HTTPException(400, "Il dispositivo è già lì")
+        dettagli = {"nome": nome, "da": f"{c['ap']} {c['band']}", "a": f"{dest_ap} {radio['banda']}"}
+
+        async def fn():
+            nr = await _ubus(ctx["aps"][dest_ap].vicino_proprio, dest_if)
+            await _ubus(ap.sposta, c["iface"], mac, [nr])
+            return {}
+        titolo = "sposta su altro AP/banda"
+    else:
+        raise HTTPException(404, "azione sconosciuta")
+    await esegui(request, u, titolo, mac, dettagli, fn)
+    return {"ok": True}
+
+
+@app.get("/api/wifi/ap/{nome}/scansione")
+async def api_wifi_scansione(nome: str, request: Request):
+    utente(request)
+    ap: UbusAP | None = ctx["aps"].get(nome)
+    a = stato["ap"].get(nome)
+    if not ap or not a or not a.get("online"):
+        raise HTTPException(400, "Access point sconosciuto o offline")
+    propri = {r["bssid"] for x in stato["ap"].values() for r in x.get("radio", []) if r.get("bssid")}
+    out = []
+    for r in a["radio"]:
+        reti = await _ubus(ap.scansione, r["iface"])
+        out.append({"iface": r["iface"], "banda": r["banda"], "canale": r["canale"], **riassumi_scansione(reti, r["banda"] or "", propri)})
+    return {"ap": nome, "radio": out}
+
+
+@app.post("/api/wifi/ap/{nome}/riavvia")
+async def api_wifi_riavvia(nome: str, request: Request):
+    u = scrittura(request)
+    ap: UbusAP | None = ctx["aps"].get(nome)
+    if not ap:
+        raise HTTPException(400, "Access point sconosciuto")
+
+    async def fn():
+        await _ubus(ap.riavvia)
+        return {}
+
+    await esegui(request, u, "riavvia access point", nome, {}, fn)
+    return {"ok": True}
+
+
+# --- fase 5b: certificati (Trust di OPNsense + TLS dei servizi di casa) ---------
+def _ca_casa() -> str:
+    return config.ca_casa()
+
+
+def punti_tls() -> list[dict]:
+    """I servizi HTTPS della casa da controllare: owlnest, OPNsense, OpenWISP e gli AP già su https."""
+    e = os.environ
+    host, porta, sni = config.sonda_se_stesso()
+    opn = httpx.URL(e["OPNSENSE_URL"])
+    punti = [{"nome": "owlnest (pannello)", "host": host, "porta": porta, "sni": sni},
+             {"nome": "OPNsense (GUI)", "host": opn.host, "porta": opn.port or 443, "sni": opn.host}]
+    if e.get("OPENWISP_URL"):
+        api = httpx.URL(e["OPENWISP_URL"])
+        punti.append({"nome": "OpenWISP (API)", "host": api.host, "porta": api.port or 443, "sni": api.host})
+        dash = httpx.URL(config.openwisp_agent_url())
+        if dash.host != api.host:
+            punti.append({"nome": "OpenWISP (dashboard)", "host": dash.host, "porta": dash.port or 443, "sni": dash.host})
+    for nome, ap in sorted(ctx["aps"].items()):
+        u = httpx.URL(ap.url)
+        if u.scheme == "https":
+            punti.append({"nome": f"AP {nome}", "host": u.host, "porta": u.port or 443, "sni": u.host})
+    return punti
+
+
+async def tutti_i_certificati() -> list[dict]:
+    t: cert.Trust = ctx["trust"]
+    trust = await t.elenco()
+    return trust["ca"] + trust["certificati"] + await cert.sonde(punti_tls(), _ca_casa())
+
+
+@app.get("/api/certificati")
+async def api_certificati(request: Request):
+    utente(request)
+    t: cert.Trust = ctx["trust"]
+    try:
+        trust = await t.elenco()
+    except httpx.HTTPStatusError as e:
+        raise ErroreAzione(f"OPNsense non mostra il Trust a owlnest ({e.response.status_code}): "
+                           "servono i permessi page-system-camanager e page-system-certmanager") from e
+    pem = Path(_ca_casa()).read_text()
+    servizi = await cert.sonde(punti_tls(), _ca_casa())
+    ca = cert.info_pem(_ca_casa())
+    imp = cert.impronta(pem)
+    stato["certificati"] = [{"nome": c["nome"], "giorni": c["giorni"], "stato": c["stato"]}
+                            for c in trust["ca"] + trust["certificati"] + servizi if c["stato"] in ("presto", "scaduto")]
+    return {"ca_casa": {**ca, "impronta": imp, "in_opnsense": trust["impronte_ca"].get(imp)},
+            "opnsense": {"ca": trust["ca"], "certificati": trust["certificati"]},
+            "servizi": servizi, "avviso_giorni": cert.GIORNI_AVVISO}
+
+
+@app.get("/api/certificati/ca-casa.crt")
+async def api_ca_casa_file(request: Request):
+    utente(request)
+    return Response(Path(_ca_casa()).read_text(), media_type="application/x-x509-ca-cert",
+                    headers={"Content-Disposition": 'attachment; filename="ca-casa.crt"'})
+
+
+@app.post("/api/certificati/ca-casa/importa")
+async def api_ca_casa_importa(request: Request):
+    u = scrittura(request)
+    t: cert.Trust = ctx["trust"]
+    pem = Path(_ca_casa()).read_text()
+    r = await esegui(request, u, "importa CA di casa in OPNsense", "Trust", {"impronta": cert.impronta(pem)[:16]},
+                     lambda: t.importa_ca(pem))
+    return {"ok": True, **(r or {})}
+
+
+@app.post("/api/certificati/ca/{uuid}/elimina")
+async def api_ca_elimina(uuid: str, request: Request):
+    u = scrittura(request)
+    t: cert.Trust = ctx["trust"]
+    await esegui(request, u, "togli CA da OPNsense", uuid, {}, lambda: t.elimina_ca(uuid))
+    return {"ok": True}
+
+
+# --- fase 5: firmware degli AP (owut) ------------------------------------------
+@app.get("/api/ap/{nome}/firmware")
+async def api_ap_firmware(nome: str, request: Request):
+    utente(request)
+    ap: UbusAP | None = ctx["aps"].get(nome)
+    if not ap:
+        raise HTTPException(400, "Access point sconosciuto")
+    try:
+        r = fw.riassumi(await _ubus(ap.firmware, "stato"))
+    except ErroreAzione as e:  # AP senza firmware.sh o senza ACL (es. lab-isp): niente aggiornamenti da qui
+        return {"ap": nome, "disponibile": False, "motivo": str(e)}
+    return {"ap": nome, "disponibile": True, **r, "da_aggiornare": fw.da_aggiornare(r)}
+
+
+@app.post("/api/ap/{nome}/firmware/{azione}")
+async def api_ap_firmware_azione(nome: str, azione: str, request: Request):
+    u = scrittura(request)
+    if azione not in fw.AZIONI:
+        raise HTTPException(404)
+    ap: UbusAP | None = ctx["aps"].get(nome)
+    if not ap:
+        raise HTTPException(400, "Access point sconosciuto")
+    if azione == "aggiorna":  # installa un'immagine nuova e riavvia l'AP: chiede il codice 2FA
+        conferma_codice(request, await request.json())
+
+    async def fn():
+        esito = (await _ubus(ap.firmware, azione)).strip()
+        if esito == "occupato":
+            raise ErroreAzione("Su questo access point c'è già un controllo o un aggiornamento in corso")
+        return {}
+
+    nomi = {"controlla": "controlla aggiornamenti AP", "aggiorna": "aggiorna firmware AP"}
+    await esegui(request, u, nomi[azione], nome, {}, fn)
+    return {"ok": True}
+
+
+# --- fase 4: profili di accesso (orari, AdGuard) -------------------------------
+_servizi_cache: dict = {}
+
+
+async def servizi_adguard() -> list[dict]:
+    if not ctx.get("adguard"):
+        raise HTTPException(400, "AdGuard non configurato")
+    if not _servizi_cache or time.time() - _servizi_cache["t"] > 3600:
+        _servizi_cache.update(t=time.time(), lista=await ctx["adguard"].servizi())
+    return _servizi_cache["lista"]
+
+
+@app.get("/api/adguard/servizi")
+async def api_servizi(request: Request):
+    utente(request)
+    return {"servizi": await servizi_adguard()}
+
+
+@app.get("/api/dispositivo/{mac}/profilo")
+async def api_profilo(mac: str, request: Request):
+    utente(request)
+    mac = valida_mac(mac)
+    p = ctx["reg"].profili().get(mac) or {"protezione": False, "servizi": [], "orari": []}
+    return {**p, "in_pausa": mac in (ctx.get("pausa") or set())}
+
+
+@app.post("/api/dispositivo/{mac}/profilo")
+async def api_profilo_salva(mac: str, request: Request):
+    u = scrittura(request)
+    mac = valida_mac(mac)
+    dati = await request.json()
+    orari = valida_orari(dati.get("orari") or [])
+    protezione = bool(dati.get("protezione"))
+    servizi = dati.get("servizi") or []
+    if servizi or protezione:
+        servizi = valida_servizi(servizi, {s["id"] for s in await servizi_adguard()})
+    disp = next((x for x in dispositivi_correnti() if x["mac"] == mac), None)
+    nome = disp["nome"] if disp else mac
+    if orari and disp and disp["ip"] == rete_lan().split("/")[0]:
+        raise HTTPException(400, "Il router non può avere orari senza Internet")
+    reg: Registro = ctx["reg"]
+    prima = reg.profili().get(mac)
+
+    async def fn():
+        reg.salva_profilo(mac, nome, protezione, servizi, orari)
+        try:
+            r = await allinea_blocchi()
+            await allinea_adguard()
+        except Exception:
+            # il database deve dire la verità: si torna al profilo di prima
+            if prima:
+                reg.salva_profilo(mac, prima["nome"], prima["protezione"], prima["servizi"], prima["orari"])
+            else:
+                reg.salva_profilo(mac, nome, False, [], [])
+            raise
+        return {"esito": "ok", **(r or {})}
+
+    await esegui(request, u, "profilo di accesso", mac,
+                 {"nome": nome, "protezione": protezione, "servizi": servizi, "orari": descrivi_orari(orari)}, fn)
+    return {"ok": True, "in_pausa": mac in (ctx.get("pausa") or set())}
+
+
+# --- fase 4: rete ospiti --------------------------------------------------------
+TEMPLATE_OSPITI = config.ow_template_ospiti()
+
+
+@app.get("/api/ospiti")
+async def api_ospiti(request: Request):
+    utente(request)
+    ow = _ow()
+    g = await ow.gruppo(GRUPPO_WIFI)
+    tid = await ow.template_id(TEMPLATE_OSPITI)
+    c = g.get("context") or {}
+    ssid, chiave = c.get("owlnest_ospiti_ssid", ""), c.get("owlnest_ospiti_key", "")
+    return {"attiva": tid in (g.get("templates") or []), "ssid": ssid, "chiave": chiave,
+            "qr": qr_svg(qr_wifi(ssid, chiave)) if ssid and chiave else None}
+
+
+@app.post("/api/ospiti")
+async def api_ospiti_imposta(request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    ow = _ow()
+    g = await ow.gruppo(GRUPPO_WIFI)
+    tid = await ow.template_id(TEMPLATE_OSPITI)
+    vecchio = g.get("context") or {}
+    ssid = valida_ssid(dati.get("ssid") or vecchio.get("owlnest_ospiti_ssid", ""))
+    chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get("owlnest_ospiti_key", "")
+    if ssid == vecchio.get("owlnest_ssid"):
+        raise HTTPException(400, "La rete ospiti deve avere un nome diverso da quella principale")
+    attiva = bool(dati.get("attiva"))
+    templates = [t for t in (g.get("templates") or []) if t != tid] + ([tid] if attiva else [])
+    dettagli = {"attiva": attiva, "ssid": ssid, "password_cambiata": chiave != vecchio.get("owlnest_ospiti_key")}
+
+    async def fn():
+        await ow.imposta_contesto(g, {**vecchio, "owlnest_ospiti_ssid": ssid, "owlnest_ospiti_key": chiave}, templates)
+        stato["openwisp"] = await ow.dispositivi()
+        return {}
+
+    await esegui(request, u, "rete ospiti " + ("accesa" if attiva else "spenta"), GRUPPO_WIFI, dettagli, fn)
+    return {"ok": True}
+
+
+# --- fase 4: aggiungere un access point -----------------------------------------
+TOKEN_AP_MIN = 30
+token_ap: dict[str, dict] = {}
+
+
+@app.post("/api/ap/nuovo")
+async def api_ap_nuovo(request: Request):
+    u = scrittura(request)
+    e = os.environ
+    if not e.get("OPENWISP_SHARED_SECRET"):
+        raise HTTPException(400, "Manca OPENWISP_SHARED_SECRET nel .env di owlnest")
+    for t, v in list(token_ap.items()):
+        if v["scade"] < time.time():
+            token_ap.pop(t)
+    t = secrets.token_urlsafe(18)
+    hub = config.url_per_ap()
+    script = script_installa_ap(url_hub=hub, token=t, acl_json=(BASE / "owlnest.acl.json").read_text(),
+                                hub_user=e["UBUS_HUB_USER"], hub_password=e["UBUS_HUB_PASSWORD"],
+                                openwisp_url=config.openwisp_agent_url(), rebind=config.openwisp_dominio_rebind(),
+                                shared_secret=e["OPENWISP_SHARED_SECRET"],
+                                ca_pem=Path(config.ca_casa()).read_text(),
+                                firmware_sh=(BASE / "ap-firmware.sh").read_text())
+    sha = hashlib.sha256(script.encode()).hexdigest()
+    token_ap[t] = {"scade": time.time() + TOKEN_AP_MIN * 60, "script": script, "utente": u}
+    comando = (f"wget -q -O /tmp/owlnest-ap.sh --no-check-certificate {hub}/ap/installa/{t} && "
+               f"echo '{sha}  /tmp/owlnest-ap.sh' | sha256sum -c -s && sh /tmp/owlnest-ap.sh; rm -f /tmp/owlnest-ap.sh")
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="nuovo AP: comando creato", oggetto="-",
+                      dettagli={"valido_minuti": TOKEN_AP_MIN}, esito="ok")
+    return {"comando": comando, "valido_minuti": TOKEN_AP_MIN}
+
+
+def _token_valido(t: str) -> dict:
+    v = token_ap.get(t)
+    if not v or v["scade"] < time.time():
+        raise HTTPException(404, "comando scaduto o già usato: creane uno nuovo dal pannello")
+    return v
+
+
+@app.get("/ap/installa/{t}")
+async def ap_installa(t: str):
+    v = _token_valido(t)
+    return Response(v["script"], media_type="text/plain", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/ap/registrato/{t}")
+async def ap_registrato(t: str, request: Request):
+    v = _token_valido(t)
+    form = {k: v[0] for k, v in parse_qs((await request.body()).decode()).items()}
+    nome = re.sub(r"[^A-Za-z0-9-]", "-", form.get("nome", ""))[:40].strip("-") or "ap"
+    try:
+        ip = valida_ip_lan(form.get("ip", ""), rete_lan())
+    except ErroreAzione as e:
+        raise HTTPException(400, str(e)) from e
+    if ip != ip_client(request) and ip_client(request) not in ("127.0.0.1", "?"):
+        raise HTTPException(400, "L'IP dichiarato non corrisponde a chi chiama")
+    url = f"http://{ip}/ubus"
+    gia = next((a.nome for a in ctx["aps"].values() if httpx.URL(a.url).host == ip), None)  # anche se già passato a https
+    if gia:
+        token_ap.pop(t, None)
+        return Response(f"già presente come {gia}\n", media_type="text/plain")
+    if nome in ctx["aps"]:
+        nome = f"{nome}-{ip.split('.')[-1]}"
+    ctx["reg"].aggiungi_ap(nome, url)
+    avvia_ap(nome, url)
+    token_ap.pop(t, None)
+    ctx["reg"].annota(utente=v["utente"], ip=ip, azione="nuovo AP registrato", oggetto=nome, dettagli={"url": url}, esito="ok")
+    return Response(f"registrato come {nome}\n", media_type="text/plain")
+
+
+@app.post("/api/ap/{nome}/gruppo")
+async def api_ap_gruppo(nome: str, request: Request):
+    u = scrittura(request)
+    dentro = bool((await request.json()).get("wifi"))
+    ow = _ow()
+    a = stato["ap"].get(nome) or {}
+    d = next((x for x in stato["openwisp"] if x["nome"] in (a.get("hostname"), nome)), None)
+    if not d:
+        raise HTTPException(400, "Questo access point non è (ancora) registrato in OpenWISP")
+    g = await ow.gruppo(GRUPPO_WIFI)
+    if dentro:
+        ap: UbusAP | None = ctx["aps"].get(nome)
+        radio = await _ubus(ap.radio_fisiche) if ap else {}
+        if radio.get("radio0") != "2g" or radio.get("radio1") != "5g":
+            raise HTTPException(400, f"Il template Wi‑Fi vuole radio0 = 2,4 GHz e radio1 = 5 GHz; questo AP ha {radio or 'nessuna radio'}")
+
+    async def fn():
+        await ow.imposta_gruppo_dispositivo(d["id"], g["id"] if dentro else None)
+        stato["openwisp"] = await ow.dispositivi()
+        return {}
+
+    await esegui(request, u, "AP nel Wi‑Fi di casa" if dentro else "AP fuori dal Wi‑Fi di casa", nome, {}, fn)
+    return {"ok": True}
+
+
+@app.get("/")
+async def index():
+    # the default language (OWLNEST_LANG) goes in the page; each browser can switch and remember it
+    lingua = os.environ.get("OWLNEST_LANG", "en") if os.environ.get("OWLNEST_LANG", "en") in ("en", "it") else "en"
+    html = (BASE / "static" / "index.html").read_text().replace('<html lang="it">', f'<html lang="it" data-lingua="{lingua}">', 1)
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")

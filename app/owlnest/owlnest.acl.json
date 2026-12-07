@@ -1,0 +1,98 @@
+{
+	"owlnest-read": {
+		"description": "owlnest: sola lettura dello stato Wi-Fi, client e rete",
+		"read": {
+			"ubus": {
+				"hostapd.*": [
+					"get_clients",
+					"get_status",
+					"get_features",
+					"rrm_nr_get_own",
+					"rrm_nr_list",
+					"wps_status",
+					"list_bans"
+				],
+				"iwinfo": [
+					"devices",
+					"info",
+					"assoclist",
+					"freqlist",
+					"txpowerlist",
+					"countrylist",
+					"survey",
+					"scan",
+					"phyname"
+				],
+				"luci-rpc": [
+					"getDHCPLeases",
+					"getHostHints",
+					"getNetworkDevices",
+					"getWirelessDevices",
+					"getBoardJSON"
+				],
+				"network.interface": [
+					"dump",
+					"status"
+				],
+				"network.wireless": [
+					"status"
+				],
+				"network.device": [
+					"status"
+				],
+				"system": [
+					"board",
+					"info"
+				],
+				"usteer": [
+					"local_info",
+					"remote_info",
+					"get_clients",
+					"remote_hosts",
+					"local_hosts"
+				],
+				"uci": [
+					"get",
+					"state",
+					"configs"
+				]
+			},
+			"uci": [
+				"wireless",
+				"network",
+				"dhcp",
+				"system",
+				"usteer"
+			]
+		}
+	},
+	"owlnest-act": {
+		"description": "owlnest: azioni istantanee sul Wi-Fi e aggiornamento firmware (solo /etc/owlnest/firmware.sh)",
+		"write": {
+			"ubus": {
+				"hostapd.*": [
+					"del_client",
+					"bss_transition_request",
+					"wps_start",
+					"wps_cancel",
+					"rrm_beacon_req",
+					"rrm_nr_set"
+				],
+				"iwinfo": [
+					"scan"
+				],
+				"system": [
+					"reboot"
+				],
+				"file": [
+					"exec"
+				]
+			},
+			"file": {
+				"/etc/owlnest/firmware.sh": [
+					"exec"
+				]
+			}
+		}
+	}
+}

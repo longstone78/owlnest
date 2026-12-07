@@ -1,0 +1,18 @@
+{
+	admin off
+	# Clients that connect by IP send no SNI; behind Docker Caddy sees the container IP, not the host one.
+	default_sni {$OWLNEST_DOMAIN}
+}
+
+{$OWLNEST_DOMAIN} {
+	tls internal
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
+	}
+	reverse_proxy owlnest:8000
+}

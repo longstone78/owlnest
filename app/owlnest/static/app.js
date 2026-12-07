@@ -1,0 +1,703 @@
+"use strict";
+// owlnest: tutti i testi che arrivano dalla rete passano da esc().
+
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let dati = null, filtro = "tutti", timer = null;
+
+function bps(v) {
+  if (v == null) return "—";
+  const u = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]; let i = 0;
+  while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; }
+  return `${v.toFixed(v < 10 && i ? 1 : 0)} ${u[i]}`;
+}
+function byte(v) {
+  if (v == null) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+function quando(iso) {
+  if (!iso) return "—";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "adesso";
+  if (s < 3600) return `${Math.round(s / 60)} min fa`;
+  if (s < 86400) return `${Math.round(s / 3600)} h fa`;
+  return new Date(iso).toLocaleDateString(window.LOCALE, { day: "numeric", month: "short" });
+}
+function durata(sec) {
+  if (sec == null) return "—";
+  const g = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  return g ? `${g} g ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+const barre = (n) => `<span class="bars" title="${n}/4">${[1, 2, 3, 4].map((i) => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`;
+
+function connessione(d) {
+  if (d.connessione === "wifi" && d.wifi) {
+    return `${barre(d.wifi.tacche)}Wi‑Fi ${esc(d.wifi.band)}<span class="sub">${esc(d.wifi.ap)} · ${esc(d.wifi.signal)} dBm</span>`;
+  }
+  if (d.connessione === "lan") return `LAN<span class="sub">${esc(d.rete)}</span>`;
+  return `<span class="muted">non attivo</span>`;
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: "same-origin", ...opts,
+    headers: { "Content-Type": "application/json", "X-Owlnest": "1", ...(opts.headers || {}) } });
+  if (r.status === 401) { mostraLogin(); throw new Error("401"); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+
+function mostraLogin() { clearInterval(timer); timer = null; $("#app").hidden = true; $("#login").hidden = false; }
+
+async function aggiorna() {
+  try {
+    dati = await api("/api/stato");
+    $("#login").hidden = true; $("#app").hidden = false;
+    disegna();
+  } catch (e) {
+    if (e.message !== "401") $("#top-stato").textContent = `Errore: ${e.message}`;
+  }
+}
+
+function disegna() {
+  const d = dati, online = d.dispositivi.filter((x) => x.online), apOn = d.ap.filter((a) => a.online);
+  const nErr = Object.keys(d.errori).length;
+  $("#top-stato").innerHTML = nErr
+    ? `<span class="dot warn"></span> ${nErr} sorgent${nErr > 1 ? "i" : "e"} con errori`
+    : (d.certificati || []).length
+      ? `<a href="#certificati"><span class="dot warn"></span> ${d.certificati.length} certificat${d.certificati.length > 1 ? "i" : "o"} da rinnovare</a>`
+      : `<span class="dot ok"></span> tutto aggiornato`;
+
+  const i = d.internet || {}, r = d.router || {};
+  const wanOk = i.stato === "up";
+  const wifiCl = online.filter((x) => x.connessione === "wifi").length;
+  $("#cards").innerHTML = `
+    <div class="card"><h4><span class="dot ${wanOk ? "ok" : "bad"}"></span>Internet</h4>
+      <div class="big">${wanOk ? "Connesso" : "Non connesso"}</div>
+      <dl><dt>IP WAN</dt><dd>${esc(i.ip || "—")}</dd><dt>Gateway</dt><dd>${esc(i.gateway || "—")}</dd>
+      <dt>↓ adesso</dt><dd>${bps(i.giu_bps)}</dd><dt>↑ adesso</dt><dd>${bps(i.su_bps)}</dd></dl></div>
+    <div class="card clic" data-vai="rete"><h4>Dispositivi</h4>
+      <div class="big">${online.length} attivi</div>
+      <dl><dt>Wi‑Fi</dt><dd>${wifiCl}</dd><dt>LAN</dt><dd>${online.length - wifiCl}</dd><dt>Conosciuti</dt><dd>${d.dispositivi.length}</dd></dl></div>
+    <div class="card clic" data-vai="ap"><h4><span class="dot ${apOn.length === d.ap.length ? "ok" : "warn"}"></span>Access point</h4>
+      <div class="big">${apOn.length} di ${d.ap.length} online</div>
+      <dl>${d.ap.map((a) => `<dt>${esc(a.nome)}</dt><dd>${a.online ? `${a.clienti.length} client` : "offline"}</dd>`).join("")}</dl></div>
+    <div class="card"><h4><span class="dot ${r.versione ? "ok" : "bad"}"></span>Router OPNsense</h4>
+      <div class="big">${esc((r.versione || "—").replace(/-amd64$/, ""))}</div>
+      <dl><dt>Acceso da</dt><dd>${esc(r.uptime || "—")}</dd><dt>Carico</dt><dd>${esc(r.carico || "—")}</dd>
+      <dt>RAM</dt><dd>${esc(r.ram_usata_mb || "?")} / ${esc(r.ram_totale_mb || "?")} MB</dd></dl></div>`;
+  document.querySelectorAll("[data-vai]").forEach((c) => (c.onclick = () => (location.hash = c.dataset.vai)));
+
+  $("#attivi").innerHTML = online.map((x) =>
+    `<span class="chip" data-mac="${esc(x.mac)}"><span class="dot ok"></span>${esc(x.nome)}</span>`).join("") || `<span class="muted">nessuno</span>`;
+
+  disegnaRete();
+  disegnaAP();
+  $("#sorgenti").innerHTML = Object.keys({ ...d.aggiornato, ...d.errori }).sort().map((k) => `<tr>
+    <td>${esc(k)}</td><td>${d.aggiornato[k] ? `${Math.round(d.adesso - d.aggiornato[k])} s fa` : "mai"}</td>
+    <td class="${d.errori[k] ? "err" : ""}">${esc(d.errori[k] || "—")}</td></tr>`).join("");
+}
+
+function disegnaRete() {
+  const q = $("#cerca").value.trim().toLowerCase();
+  const lista = dati.dispositivi.filter((x) => {
+    if (filtro === "online" && !x.online) return false;
+    if (filtro === "offline" && x.online) return false;
+    if (filtro === "wifi" && x.connessione !== "wifi") return false;
+    if (filtro === "lan" && x.connessione !== "lan") return false;
+    return !q || [x.nome, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
+  });
+  $("#righe").innerHTML = lista.map((x) => `<tr class="${x.online ? "" : "off"}" data-mac="${esc(x.mac)}">
+    <td><span class="dot ${x.online ? "ok" : ""}"></span></td>
+    <td>${esc(x.nome)}${x.bloccato ? `<span class="badge">senza Internet</span>` : ""}${x.profilo?.in_pausa ? `<span class="badge giallo">in pausa</span>` : ""}${x.profilo?.protezione ? `<span class="badge blu">protetto</span>` : ""}<span class="sub show-s mono">${esc(x.ip || "")}</span>${x.ip_fisso ? `<span class="sub">IP fisso</span>` : ""}</td>
+    <td class="mono hide-s">${esc(x.ip || "—")}</td>
+    <td>${connessione(x)}</td>
+    <td class="hide-s"><span class="mono">${esc(x.mac)}</span><span class="sub">${esc(x.produttore)}</span></td>
+    <td class="hide-s">${x.online ? "adesso" : quando(x.ultimo_contatto)}</td></tr>`).join("");
+  $("#conta").textContent = `${lista.length} dispositivi mostrati su ${dati.dispositivi.length}`;
+}
+
+function disegnaAP() {
+  $("#aps").innerHTML = dati.ap.map((a) => {
+    const ow = a.openwisp;
+    return `<div class="card"><h4><span class="dot ${a.online ? "ok" : "bad"}"></span>${esc(a.nome)}</h4>
+      <div class="big">${a.online ? `${a.clienti.length} client` : "Offline"}</div>
+      <dl><dt>Modello</dt><dd>${esc(a.modello || "—")}</dd><dt>Firmware</dt><dd>${esc(a.versione || "—")}</dd>
+      <dt>Acceso da</dt><dd>${durata(a.uptime)}</dd>
+      <dt>OpenWISP</dt><dd>${ow ? `config ${esc(ow.config)} · salute ${esc(ow.salute)}` : "non registrato"}</dd></dl>
+      ${a.radio.map((r) => `<div class="radio"><dl><dt>${esc(r.banda)} · canale ${esc(r.canale)}</dt><dd>${esc(r.ssid)}</dd>
+        <dt>Client</dt><dd>${r.clienti}</dd><dt>Potenza</dt><dd>${esc(r.txpower)} dBm</dd></dl></div>`).join("")}
+      ${a.online ? `<div class="celle-btn"><button class="btn piccolo grigio" data-ap-scan="${esc(a.nome)}">Scansione canali</button>
+        ${ow ? `<button class="btn piccolo ${a.nel_gruppo_wifi ? "grigio" : ""}" data-ap-gruppo="${esc(a.nome)}" data-val="${a.nel_gruppo_wifi ? 0 : 1}">${a.nel_gruppo_wifi ? "Togli dal Wi‑Fi di casa" : "Aggiungi al Wi‑Fi di casa"}</button>` : ""}
+        <button class="btn piccolo rosso" data-ap-riavvia="${esc(a.nome)}">Riavvia</button></div>` : ""}</div>`;
+  }).join("") || `<p class="muted">Nessun access point configurato.</p>`;
+}
+
+function dettaglio(mac) {
+  const x = dati.dispositivi.find((d) => d.mac === mac);
+  if (!x) return;
+  const w = x.wifi;
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(x.nome)}</h2>
+    <div class="card"><dl>
+      <dt>Stato</dt><dd>${x.online ? "attivo adesso" : `non attivo · ${quando(x.ultimo_contatto)}`}</dd>
+      <dt>Indirizzo IP</dt><dd class="mono">${esc(x.ip || "—")}${x.ip_fisso ? " (fisso)" : ""}</dd>
+      <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
+      <dt>Produttore</dt><dd>${esc(x.produttore || "—")}</dd>
+      <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
+      ${w ? `<dt>Access point</dt><dd>${esc(w.ap)}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
+        <dt>Segnale</dt><dd>${barre(w.tacche)}${esc(w.signal)} dBm</dd>
+        <dt>Velocità ↓/↑</dt><dd>${bps((w.tx_rate || 0) * 1000)} / ${bps((w.rx_rate || 0) * 1000)}</dd>
+        <dt>Traffico ↓/↑</dt><dd>${byte(w.tx_bytes)} / ${byte(w.rx_bytes)}</dd>` : ""}
+      <dt>Fonti</dt><dd>${esc(x.fonti.join(", "))}</dd>
+    </dl></div>
+    <div class="azioni">
+      <div class="card"><h4>Nome e indirizzo IP</h4>
+        <form id="f-nome">
+          <label>Nome nella rete<input name="nome" required maxlength="63" value="${esc(/^[A-Za-z0-9-]+$/.test(x.nome) ? x.nome : "")}" placeholder="es. tv-sala"></label>
+          <label class="riga"><input type="checkbox" name="ip_fisso" ${x.ip_fisso ? "checked" : ""}> Assegna sempre lo stesso IP</label>
+          <label>IP fisso<input name="ip" class="mono" value="${esc(x.ip || "")}"></label>
+          <button class="btn" type="submit">Salva</button>
+          <p class="muted nota">Il nuovo IP vale dal prossimo rinnovo DHCP del dispositivo (o scollegandolo e ricollegandolo).</p>
+          <p class="msg" id="m-nome"></p>
+        </form></div>
+      <div class="card"><h4>Accesso a Internet</h4>
+        <p class="nota-stato">${x.bloccato ? "Bloccato: il dispositivo vede la rete di casa ma non Internet." : "Consentito."}</p>
+        <button class="btn ${x.bloccato ? "verde" : "rosso"}" id="b-blocco">${x.bloccato ? "Riattiva Internet" : "Blocca Internet"}</button>
+        <p class="msg" id="m-blocco"></p></div>
+      <div class="card"><h4>Orari e protezione</h4><div id="profilo" class="modulo"><p class="muted">Carico…</p></div></div>
+      ${w ? `<div class="card"><h4>Wi‑Fi</h4>
+        <p class="nota-stato">Collegato a ${esc(w.ap)} su ${esc(w.band)}.</p>
+        <div class="modulo">
+          ${destinazioni(w).length ? `<label>Sposta su<select id="sposta-dest">${destinazioni(w).map((d) =>
+            `<option value="${esc(d.ap)}|${esc(d.iface)}">${esc(d.ap)} · ${esc(d.banda)} · canale ${esc(d.canale)}</option>`).join("")}</select></label>
+          <button class="btn" id="b-sposta">Sposta</button>` : ""}
+          <button class="btn grigio" id="b-disconnetti">Disconnetti dal Wi‑Fi</button>
+          <p class="muted nota">"Sposta" chiede al dispositivo di passare all'altro access point o banda (802.11v): quasi tutti i telefoni e portatili recenti accettano. "Disconnetti" lo fa ricollegare da capo.</p>
+          <p class="msg" id="m-wifi-disp"></p></div></div>` : ""}
+    </div>`;
+  $("#dettaglio").hidden = false;
+  $("#f-nome").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target), b = ev.target.querySelector("button"), m = $("#m-nome");
+    b.disabled = true; m.className = "msg"; m.textContent = "Applico su OPNsense…";
+    try {
+      await api(`/api/dispositivo/${encodeURIComponent(mac)}/nome`, { method: "POST",
+        body: JSON.stringify({ nome: f.get("nome"), ip_fisso: f.get("ip_fisso") === "on", ip: f.get("ip") }) });
+      m.className = "msg ok"; m.textContent = "Salvato.";
+      await aggiorna();
+    } catch (e) { m.className = "msg err"; m.textContent = e.message; }
+    b.disabled = false;
+  };
+  if (w) {
+    const azione = async (b, op, corpo) => {
+      b.disabled = true; msg("#m-wifi-disp", "Invio all'access point…");
+      try {
+        await api(`/api/wifi/cliente/${encodeURIComponent(mac)}/${op}`, { method: "POST", body: JSON.stringify(corpo || {}) });
+        msg("#m-wifi-disp", op === "sposta" ? "Richiesta inviata: tra qualche secondo il dispositivo dovrebbe comparire sulla nuova rete." : "Disconnesso: si ricollegherà da solo.", "ok");
+      } catch (e) { msg("#m-wifi-disp", e.message, "err"); }
+      b.disabled = false;
+    };
+    $("#b-disconnetti").onclick = (ev) => azione(ev.target, "disconnetti");
+    if ($("#b-sposta")) $("#b-sposta").onclick = (ev) => {
+      const [ap, iface] = $("#sposta-dest").value.split("|");
+      azione(ev.target, "sposta", { ap, iface });
+    };
+  }
+  caricaProfilo(mac);
+  $("#b-blocco").onclick = async (ev) => {
+    const b = ev.target, m = $("#m-blocco");
+    b.disabled = true; m.className = "msg"; m.textContent = "Applico su OPNsense…";
+    try {
+      await api(`/api/dispositivo/${encodeURIComponent(mac)}/blocco`, { method: "POST", body: JSON.stringify({ bloccato: !x.bloccato }) });
+      await aggiorna(); dettaglio(mac);
+    } catch (e) { m.className = "msg err"; m.textContent = e.message; b.disabled = false; }
+  };
+}
+
+async function disegnaRegistro() {
+  try {
+    const r = await api("/api/registro");
+    $("#registro").innerHTML = r.azioni.map((a) => `<tr>
+      <td>${new Date(a.ts * 1000).toLocaleString(window.LOCALE, { dateStyle: "short", timeStyle: "short" })}</td>
+      <td>${esc(a.azione)}</td><td class="mono">${esc(a.oggetto)}</td>
+      <td class="hide-s">${esc(a.dettagli)}${a.revisione_prima ? `<span class="sub">revisione prima: ${esc(a.revisione_prima)}</span>` : ""}</td>
+      <td class="${a.esito === "ok" ? "" : "err"}">${esc(a.esito)}${a.errore ? `<span class="sub">${esc(a.errore)}</span>` : ""}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="muted">Nessuna modifica.</td></tr>`;
+  } catch (e) { /* 401 gestito da api() */ }
+}
+
+function pagina() {
+  const p = (location.hash || "#panoramica").slice(1);
+  document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
+  if (p === "registro") disegnaRegistro();
+  if (p === "porte") disegnaPorte();
+  if (p === "ap") { disegnaWifi(); disegnaOspiti(); }
+  if (p === "vpn") disegnaVPN();
+  if (p === "sistema") disegnaSistema();
+  if (p === "certificati") disegnaCertificati();
+  document.querySelectorAll(".side a").forEach((a) => a.classList.toggle("on", a.dataset.p === p));
+  $("#side").classList.remove("open");
+}
+
+$("#login-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  $("#login-err").textContent = "";
+  try {
+    await api("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ utente: f.get("utente"), password: f.get("password"), codice: f.get("codice") }) });
+    ev.target.password.value = ""; ev.target.codice.value = "";
+    avvia();
+  } catch (e) { $("#login-err").textContent = e.message === "401" ? "Utente, password o codice errati" : e.message; }
+};
+$("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }).catch(() => {}); mostraLogin(); };
+$("#menu-btn").onclick = () => $("#side").classList.toggle("open");
+$("#chiudi").onclick = () => ($("#dettaglio").hidden = true);
+$("#cerca").oninput = () => dati && disegnaRete();
+document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => {
+  filtro = b.dataset.f;
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  disegnaRete();
+}));
+window.onhashchange = pagina;
+document.addEventListener("click", (ev) => { const e = ev.target.closest("[data-mac]"); if (e) dettaglio(e.dataset.mac); });
+
+// --- fase 2b: porte aperte, VPN, aggiornamenti e backup ----------------------
+function msg(sel, testo, tipo = "") { const m = $(sel); m.className = `msg ${tipo}`; m.textContent = testo; }
+const data = (ts) => ts ? new Date(ts * 1000).toLocaleString(window.LOCALE, { dateStyle: "short", timeStyle: "short" }) : "—";
+
+async function disegnaPorte() {
+  let r;
+  try { r = await api("/api/inoltri"); } catch (e) { $("#inoltri").innerHTML = `<tr><td colspan="5" class="err">${esc(e.message)}</td></tr>`; return; }
+  $("#inoltri").innerHTML = r.inoltri.map((x) => `<tr class="${x.attivo ? "" : "off"}">
+    <td>${esc(x.descrizione || "—")}${x.gestito ? "" : `<span class="sub">creata in OPNsense</span>`}</td>
+    <td class="mono">${esc(x.protocollo.toUpperCase())} ${esc(x.porta_esterna)}${x.sorgente ? `<span class="sub">solo da ${esc(x.sorgente)}</span>` : ""}</td>
+    <td class="mono">${esc(x.ip)}:${esc(x.porta_interna || x.porta_esterna)}<span class="sub">${esc(nomeDaIp(x.ip))}</span></td>
+    <td>${x.attivo ? "aperta" : "sospesa"}</td>
+    <td>${x.gestito ? `<div class="celle-btn">
+      <button class="btn piccolo grigio" data-porta="${esc(x.uuid)}" data-op="attivo" data-val="${x.attivo ? 0 : 1}">${x.attivo ? "Sospendi" : "Riattiva"}</button>
+      <button class="btn piccolo rosso" data-porta="${esc(x.uuid)}" data-op="elimina">Chiudi</button></div>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="5" class="muted">Nessuna porta aperta.</td></tr>`;
+  const sel = $("#porta-disp"), scelto = sel.value;
+  const fissi = (dati?.dispositivi || []).filter((x) => x.ip_fisso && x.ip).sort((a, b) => a.nome.localeCompare(b.nome));
+  sel.innerHTML = fissi.map((x) => `<option value="${esc(x.mac)}">${esc(x.nome)} (${esc(x.ip)})</option>`).join("")
+    || `<option value="">nessun dispositivo con IP fisso</option>`;
+  if (scelto) sel.value = scelto;
+}
+function nomeDaIp(ip) { return (dati?.dispositivi || []).find((x) => x.ip === ip)?.nome || ""; }
+
+$("#f-porta").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target), b = ev.target.querySelector("button");
+  b.disabled = true; msg("#m-porta", "Applico su OPNsense…");
+  try {
+    await api("/api/inoltri", { method: "POST", body: JSON.stringify({ mac: f.get("mac"), descrizione: f.get("descrizione"),
+      protocollo: f.get("protocollo"), porta_esterna: f.get("porta_esterna"), porta_interna: f.get("porta_interna") }) });
+    msg("#m-porta", "Porta aperta.", "ok"); ev.target.reset(); disegnaPorte();
+  } catch (e) { msg("#m-porta", e.message, "err"); }
+  b.disabled = false;
+};
+
+async function disegnaVPN() {
+  let r;
+  try { r = await api("/api/vpn"); } catch (e) { $("#vpn-server").innerHTML = `<div class="card err">${esc(e.message)}</div>`; return; }
+  const s = r.server;
+  $("#vpn-server").innerHTML = `<div class="card"><h4><span class="dot ${s.attivo ? "ok" : "bad"}"></span>Server ${esc(s.nome)}</h4>
+    <dl><dt>Indirizzo pubblico</dt><dd class="mono">${esc(r.endpoint)}</dd><dt>Rete VPN</dt><dd class="mono">${esc(s.rete)}</dd>
+    <dt>DNS</dt><dd class="mono">${esc(s.dns || "—")}</dd><dt>Collegati adesso</dt><dd>${r.dispositivi.filter((d) => d.online).length} di ${r.dispositivi.length}</dd></dl></div>`;
+  $("#vpn-disp").innerHTML = r.dispositivi.map((d) => `<tr class="${d.attivo ? "" : "off"}">
+    <td><span class="dot ${d.online ? "ok" : ""}"></span></td>
+    <td>${esc(d.nome)}${d.attivo ? "" : `<span class="badge">sospeso</span>`}${d.da ? `<span class="sub mono">da ${esc(d.da)}</span>` : ""}</td>
+    <td class="mono hide-s">${esc(d.indirizzo)}</td>
+    <td>${d.online ? "adesso" : d.ultimo_contatto ? data(d.ultimo_contatto) : "mai"}</td>
+    <td class="hide-s">${byte(d.rx)} / ${byte(d.tx)}</td>
+    <td><div class="celle-btn">
+      <button class="btn piccolo grigio" data-vpn="${esc(d.uuid)}" data-op="attivo" data-val="${d.attivo ? 0 : 1}">${d.attivo ? "Sospendi" : "Riattiva"}</button>
+      <button class="btn piccolo rosso" data-vpn="${esc(d.uuid)}" data-op="elimina" data-nome="${esc(d.nome)}">Elimina</button></div></td></tr>`).join("")
+    || `<tr><td colspan="6" class="muted">Nessun dispositivo VPN.</td></tr>`;
+}
+
+function scaricaTesto(nome, testo, tipo = "text/plain") {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([testo], { type: tipo }));
+  a.download = nome; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+$("#f-vpn").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target), b = ev.target.querySelector("button");
+  b.disabled = true; msg("#m-vpn", "Creo il dispositivo su OPNsense…"); $("#vpn-qr").hidden = true;
+  try {
+    const r = await api("/api/vpn", { method: "POST", body: JSON.stringify({ nome: f.get("nome"),
+      tutto_traffico: f.get("tutto_traffico") === "on", codice: f.get("codice") }) });
+    msg("#m-vpn", `Creato ${r.nome} (${r.indirizzo}).`, "ok"); ev.target.reset();
+    const q = $("#vpn-qr");
+    q.innerHTML = `<p class="avviso">Inquadra il QR con l'app WireGuard ora: la chiave privata non viene salvata e non si può rivedere. Se chiudi la pagina, elimina il dispositivo e ricrealo.</p>
+      <img class="qr" alt="QR della configurazione WireGuard" src="data:image/svg+xml;base64,${btoa(r.qr)}">
+      <button class="btn grigio" type="button" id="b-conf">Scarica file ${esc(r.nome)}.conf</button>
+      <button class="btn" type="button" id="b-fatto">Fatto, nascondi</button>`;
+    q.hidden = false;
+    $("#b-conf").onclick = () => scaricaTesto(`${r.nome}.conf`, r.conf);
+    $("#b-fatto").onclick = () => { q.innerHTML = ""; q.hidden = true; };
+    disegnaVPN();
+  } catch (e) { msg("#m-vpn", e.message, "err"); }
+  b.disabled = false;
+};
+
+async function disegnaSistema() {
+  let r;
+  try { r = await api("/api/sistema"); } catch (e) { $("#fw").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const f = r.firmware;
+  const puo = f.stato === "update" && f.aggiornamenti > 0 && !f.in_corso;
+  $("#fw").innerHTML = `<h4><span class="dot ${f.in_corso ? "warn" : puo ? "warn" : "ok"}"></span>OPNsense</h4>
+    <div class="big">${esc(f.versione || "—")}</div>
+    <dl><dt>Sistema</dt><dd>${esc(f.sistema || "—")}</dd><dt>Ultimo controllo</dt><dd>${esc(f.ultimo_controllo || "mai")}</dd>
+    <dt>Stato</dt><dd>${f.in_corso ? "operazione in corso…" : esc(f.messaggio || "—")}</dd>
+    ${f.aggiornamenti ? `<dt>Pacchetti</dt><dd>${f.aggiornamenti}${f.download ? ` · ${esc(f.download)}` : ""}</dd>
+    <dt>Riavvio</dt><dd>${f.riavvio ? "sì, Internet si ferma qualche minuto" : "no"}</dd>` : ""}
+    ${f.major ? `<dt>Nuova versione</dt><dd>${esc(f.major)} (da OPNsense)</dd>` : ""}</dl>
+    <div class="azioni"><button class="btn grigio" id="b-cerca" ${f.in_corso ? "disabled" : ""}>Cerca aggiornamenti</button>
+    ${puo ? `<form id="f-aggiorna"><label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+      <button class="btn rosso" type="submit">Installa aggiornamenti</button></form>` : ""}
+    <p class="msg" id="m-fw"></p></div>`;
+  $("#fw-ap").innerHTML = `<h4>Access point</h4><dl>${r.ap.map((a) =>
+    `<dt><span class="dot ${a.online ? "ok" : "bad"}"></span>${esc(a.nome)}</dt><dd>${esc(a.versione || "offline")}${a.da_aggiornare ? `<span class="sub err">disponibile OpenWrt ${esc(a.ultima)}</span>` : ""}
+      <div class="fw-ap" data-fw-ap="${esc(a.nome)}"></div></dd>`).join("")}</dl>
+    <p class="muted nota">L'aggiornamento ricostruisce il firmware su sysupgrade.openwrt.org con gli stessi pacchetti: la configurazione resta, l'access point si riavvia (Wi‑Fi assente qualche minuto).</p>`;
+  r.ap.filter((a) => a.online).forEach((a) => disegnaFirmwareAP(a.nome));
+  $("#revisioni").innerHTML = r.revisioni.map((x) => `<tr><td>${data(x.ts)}</td><td>${esc(x.descrizione || "—")}</td>
+    <td class="hide-s">${esc(x.utente || "—")}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">Nessuna revisione.</td></tr>`;
+  $("#b-cerca").onclick = async (ev) => {
+    ev.target.disabled = true; msg("#m-fw", "Controllo in corso, richiede qualche secondo…");
+    try {
+      await api("/api/sistema/cerca", { method: "POST" });
+      for (let i = 0; i < 30; i++) { await new Promise((ok) => setTimeout(ok, 3000)); const x = await api("/api/sistema"); if (!x.firmware.in_corso) break; }
+    } catch (e) { msg("#m-fw", e.message, "err"); }
+    disegnaSistema();
+  };
+  if (puo) $("#f-aggiorna").onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!confirm(`Installo ${f.aggiornamenti} aggiornamenti su OPNsense?${f.riavvio ? " Il router si riavvierà e Internet si fermerà per qualche minuto." : ""}`)) return;
+    const b = ev.target.querySelector("button"); b.disabled = true; msg("#m-fw", "Aggiornamento avviato: segui l'avanzamento qui.");
+    try { await api("/api/sistema/aggiorna", { method: "POST", body: JSON.stringify({ codice: new FormData(ev.target).get("codice") }) }); }
+    catch (e) { msg("#m-fw", e.message, "err"); b.disabled = false; }
+  };
+}
+
+// Fase 5b: certificati
+function scadenza(c) {
+  if (!c.scade) return "—";
+  const cl = c.stato === "scaduto" ? "err" : c.stato === "presto" ? "warn-t" : "";
+  const quando = c.automatico ? "si rinnova da solo" : c.giorni < 0 ? `scaduto da ${-c.giorni} giorni` : `tra ${c.giorni} giorni`;
+  return `${data(c.scade).split(",")[0]}<span class="sub ${cl}">${quando}</span>`;
+}
+const puntino = (c) => `<span class="dot ${c.stato === "scaduto" ? "bad" : c.stato === "presto" ? "warn" : "ok"}"></span>`;
+
+async function disegnaCertificati() {
+  let r;
+  try { r = await api("/api/certificati"); } catch (e) { $("#ca-casa").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const ca = r.ca_casa;
+  $("#ca-casa").innerHTML = `<h4>${puntino(ca)}CA di casa</h4>
+    <dl><dt>Nome</dt><dd>${esc(ca.cn)}</dd><dt>Scade</dt><dd>${scadenza(ca)}</dd>
+    <dt>Impronta SHA-256</dt><dd class="mono piccola">${esc(ca.impronta.match(/.{2}/g).join(":"))}</dd>
+    <dt>In OPNsense</dt><dd>${ca.in_opnsense ? "sì, nel Trust" : "no"}</dd></dl>
+    <p class="muted nota">Installala su PC e telefoni per aprire owlnest, OpenWISP e gli access point senza avvisi. Controlla che l'impronta coincida.</p>
+    <div class="celle-btn"><a class="btn grigio" href="/api/certificati/ca-casa.crt" download>Scarica ca-casa.crt</a>
+    ${ca.in_opnsense ? "" : `<button class="btn" id="b-ca-importa">Aggiungi al Trust di OPNsense</button>`}</div>`;
+  $("#cert-servizi").innerHTML = r.servizi.map((c) => `<tr>
+    <td>${c.errore && !c.scade ? `<span class="dot bad"></span>` : puntino(c)}</td>
+    <td>${esc(c.nome)}<span class="sub mono">${esc(c.sni || c.host)}</span></td>
+    <td class="hide-s">${esc(c.emittente || "—")}</td>
+    <td>${c.scade ? scadenza(c) : `<span class="sub err">${esc(c.errore || "—")}</span>`}</td>
+    <td class="hide-s">${c.verificato ? "sì" : `no<span class="sub">${esc(c.errore === "self-signed certificate" ? "autofirmato" : c.errore || "")}</span>`}</td></tr>`).join("");
+  const opn = [...r.opnsense.ca, ...r.opnsense.certificati];
+  $("#cert-opn").innerHTML = opn.map((c) => `<tr>
+    <td>${puntino(c)}</td>
+    <td>${esc(c.nome)}${c.in_uso ? `<span class="badge">in uso</span>` : ""}<span class="sub mono">${esc(c.cn || "")}</span></td>
+    <td class="hide-s">${c.tipo === "ca" ? "autorità (CA)" : "certificato"}</td>
+    <td class="hide-s">${esc(c.emittente)}</td>
+    <td>${scadenza(c)}</td>
+    <td>${c.tipo === "ca" && c.firma ? `<span class="sub">firma ${c.firma} certificat${c.firma > 1 ? "i" : "o"}</span>` : ""}${c.tipo === "ca" && c.modificabile && !c.in_uso && !c.firma ? `<button class="btn piccolo rosso" data-ca-del="${esc(c.uuid)}" data-nome="${esc(c.nome)}">Togli</button>` : ""}</td></tr>`).join("")
+    || `<tr><td colspan="6" class="muted">Nessun certificato.</td></tr>`;
+  const b = $("#b-ca-importa");
+  if (b) b.onclick = async () => {
+    b.disabled = true; msg("#m-cert", "Aggiungo la CA a OPNsense…");
+    try { await api("/api/certificati/ca-casa/importa", { method: "POST", body: "{}" }); msg("#m-cert", "CA di casa aggiunta al Trust di OPNsense.", "ok"); }
+    catch (e) { msg("#m-cert", e.message, "err"); }
+    disegnaCertificati();
+  };
+  document.querySelectorAll("[data-ca-del]").forEach((x) => x.onclick = async () => {
+    if (!confirm(`Tolgo "${x.dataset.nome}" dal Trust di OPNsense?`)) return;
+    try { await api(`/api/certificati/ca/${encodeURIComponent(x.dataset.caDel)}/elimina`, { method: "POST", body: "{}" }); msg("#m-cert", "CA tolta.", "ok"); }
+    catch (e) { msg("#m-cert", e.message, "err"); }
+    disegnaCertificati();
+  });
+}
+
+// Fase 5: firmware degli access point (owut sull'AP, lanciato via ubus)
+async function disegnaFirmwareAP(nome, seguendo = false) {
+  const el = document.querySelector(`[data-fw-ap="${CSS.escape(nome)}"]`);
+  if (!el) return;
+  let f;
+  try { f = await api(`/api/ap/${encodeURIComponent(nome)}/firmware`); } catch (e) {
+    if (seguendo) {  // dopo l'aggiornamento l'AP si riavvia: si riprova finché non risponde
+      el.innerHTML = `<span class="sub">access point in riavvio…</span>`;
+      setTimeout(() => location.hash === "#sistema" && disegnaFirmwareAP(nome, true), 10000);
+    } else el.innerHTML = `<span class="sub err">${esc(e.message)}</span>`;
+    return;
+  }
+  if (!f.disponibile) {
+    if (seguendo) {  // durante il riavvio l'AP non risponde: si riprova
+      el.innerHTML = `<span class="sub">access point in riavvio…</span>`;
+      setTimeout(() => location.hash === "#sistema" && disegnaFirmwareAP(nome, true), 10000);
+    } else el.innerHTML = `<span class="sub muted">aggiornamento da qui non attivo su questo AP</span>`;
+    return;
+  }
+  const fase = f.fase === "aggiorna" ? "aggiornamento" : "controllo";
+  let testo;
+  if (f.in_corso) testo = `${fase} in corso… ${esc(f.ultima || "")}`;
+  else if (!f.fase) testo = seguendo ? "riavviato: premi Controlla per verificare" : "mai controllato";
+  else if (f.codice !== 0) testo = `${fase} fallito${f.errori.length ? ": " + esc(f.errori[0]) : f.ultima ? ": " + esc(f.ultima) : ""}`;
+  else if (f.fase === "aggiorna") testo = `aggiornato ${data(f.fine)}`;
+  else if (f.da_aggiornare) testo = f.da !== f.a ? `disponibile ${esc(f.a)}` : `${f.pacchetti_vecchi} pacchetti da aggiornare`;
+  else testo = `aggiornato (controllo ${data(f.fine)})`;
+  el.innerHTML = `<span class="sub ${f.da_aggiornare ? "err" : ""}">${testo}</span>
+    ${f.in_corso ? "" : `<div class="celle-btn"><button class="btn piccolo grigio" data-fw-op="controlla">Controlla</button>
+    ${f.da_aggiornare ? `<form class="riga" data-fw-form><input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="codice 2FA" required>
+      <button class="btn piccolo rosso" type="submit">Aggiorna</button></form>` : ""}</div>`}`;
+  const avvia = async (azione, corpo) => {
+    try { await api(`/api/ap/${encodeURIComponent(nome)}/firmware/${azione}`, { method: "POST", body: JSON.stringify(corpo || {}) }); }
+    catch (e) { el.insertAdjacentHTML("beforeend", `<span class="sub err">${esc(e.message)}</span>`); return; }
+    disegnaFirmwareAP(nome, true);
+  };
+  el.querySelector("[data-fw-op]")?.addEventListener("click", () => avvia("controlla"));
+  el.querySelector("[data-fw-form]")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const dove = f.da !== f.a ? `OpenWrt ${f.a}` : `${f.pacchetti_vecchi} pacchetti aggiornati`;
+    if (!confirm(`Aggiorno ${nome} (${dove})? L'access point si riavvia e il suo Wi‑Fi manca per qualche minuto.`)) return;
+    avvia("aggiorna", { codice: new FormData(ev.target).get("codice") });
+  });
+  // durante un'operazione si ricontrolla ogni 5 s; dopo un aggiornamento l'AP sparisce per il riavvio
+  if (f.in_corso) setTimeout(() => location.hash === "#sistema" && disegnaFirmwareAP(nome, true), 5000);
+}
+
+$("#f-backup").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const b = ev.target.querySelector("button"); b.disabled = true; msg("#m-backup", "Scarico…");
+  try {
+    const r = await fetch("/api/backup", { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Owlnest": "1" }, body: JSON.stringify({ codice: new FormData(ev.target).get("codice") }) });
+    if (r.status === 401) { mostraLogin(); return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const nome = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "config-opnsense.xml";
+    scaricaTesto(nome, await r.blob(), "application/xml");
+    msg("#m-backup", `Scaricato ${nome}.`, "ok"); ev.target.reset();
+  } catch (e) { msg("#m-backup", e.message, "err"); }
+  b.disabled = false;
+};
+
+document.addEventListener("click", async (ev) => {
+  const e = ev.target.closest("[data-porta],[data-vpn]");
+  if (!e) return;
+  const vpn = "vpn" in e.dataset, id = vpn ? e.dataset.vpn : e.dataset.porta, op = e.dataset.op;
+  if (op === "elimina" && !confirm(vpn ? `Elimino ${e.dataset.nome} dalla VPN? Non potrà più collegarsi.` : "Chiudo questa porta?")) return;
+  e.disabled = true;
+  try {
+    await api(`/api/${vpn ? "vpn" : "inoltri"}/${encodeURIComponent(id)}/${op}`, { method: "POST",
+      body: JSON.stringify({ attivo: e.dataset.val === "1" }) });
+  } catch (err) { alert(err.message); }
+  vpn ? disegnaVPN() : disegnaPorte();
+});
+
+// --- fase 3: Wi‑Fi centralizzato e azioni sugli AP ----------------------------
+function destinazioni(w) {
+  return (dati?.ap || []).filter((a) => a.online).flatMap((a) => a.radio.map((r) => ({ ap: a.nome, ...r })))
+    .filter((r) => r.ssid === w.ssid && !(r.ap === w.ap && r.iface === w.iface));
+}
+
+async function disegnaWifi() {
+  let r;
+  try { r = await api("/api/wifi"); } catch (e) { $("#wifi-centrale").innerHTML = `<h4>Rete Wi‑Fi principale</h4><p class="err">${esc(e.message)}</p>`; return; }
+  const stato = (c) => c === "applied" ? "applicata" : c === "modified" ? "in applicazione…" : c === "error" ? "errore" : esc(c || "—");
+  $("#wifi-centrale").innerHTML = `<h4>Rete Wi‑Fi principale</h4>
+    <div class="big">${esc(r.ssid)}</div>
+    <dl><dt>Password</dt><dd class="pw"><span class="mono" id="pw-testo">••••••••</span><button class="link" id="pw-mostra">mostra</button></dd>
+    ${r.membri.map((m) => `<dt><span class="dot ${m.config === "applied" ? "ok" : "warn"}"></span>${esc(m.nome)}</dt><dd>${stato(m.config)}</dd>`).join("")
+      || `<dt>Access point</dt><dd>nessuno nel gruppo</dd>`}</dl>
+    ${r.qr ? `<p class="muted nota">Per collegare un telefono: inquadrare il QR con la fotocamera.</p>
+      <img class="qr piccolo" alt="QR per collegarsi al Wi‑Fi" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}
+    <p class="muted nota">Roaming veloce attivo (802.11r/k/v + usteer): i dispositivi passano da un AP all'altro senza perdere la connessione.</p>`;
+  $("#pw-mostra").onclick = (ev) => {
+    const t = $("#pw-testo"), vis = t.textContent !== "••••••••";
+    t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
+  };
+  const f = $("#f-wifi");
+  if (!f.ssid.value) f.ssid.value = r.ssid;
+  if (r.membri.some((m) => m.config === "modified")) setTimeout(() => location.hash === "#ap" && disegnaWifi(), 15000);
+}
+
+$("#f-wifi").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target), b = ev.target.querySelector("button");
+  const cambia = f.get("chiave") ? " e la password" : "";
+  if (!confirm(cambia ? "Cambio il nome e la password della rete su tutti gli access point del gruppo? I dispositivi collegati dovranno ricollegarsi."
+    : "Cambio il nome della rete su tutti gli access point del gruppo? I dispositivi collegati dovranno ricollegarsi.")) return;
+  b.disabled = true; msg("#m-wifi", "Invio a OpenWISP…");
+  try {
+    await api("/api/wifi", { method: "POST", body: JSON.stringify({ ssid: f.get("ssid"), chiave: f.get("chiave") }) });
+    msg("#m-wifi", "Salvato: gli access point la applicano entro circa 2 minuti.", "ok"); ev.target.chiave.value = "";
+    disegnaWifi();
+  } catch (e) { msg("#m-wifi", e.message, "err"); }
+  b.disabled = false;
+};
+
+async function scansione(nome, b) {
+  b.disabled = true;
+  $("#scansione").innerHTML = `<div class="card"><h4>Scansione di ${esc(nome)}</h4><p class="muted">Scansione in corso, qualche secondo…</p></div>`;
+  try {
+    const r = await api(`/api/wifi/ap/${encodeURIComponent(nome)}/scansione`);
+    $("#scansione").innerHTML = r.radio.map((x) => {
+      const max = Math.max(1, ...Object.values(x.per_canale));
+      const canali = [...new Set([...Object.keys(x.per_canale).map(Number), x.canale, x.consigliato])].sort((a, b) => a - b);
+      return `<div class="card"><h4>${esc(nome)} · ${esc(x.banda)}</h4>
+        <p>Canale attuale <b>${esc(x.canale)}</b> · più libero <b>${esc(x.consigliato)}</b>${x.canale === x.consigliato ? " (sei già lì)" : ""}</p>
+        <div class="barre-canali">${canali.map((c) => `<div class="${c === x.canale ? "tuo" : ""}"><span>canale ${c}</span>
+          <i class="w${Math.round(((x.per_canale[c] || 0) / max) * 6)}"></i><span>${x.per_canale[c] || 0}</span></div>`).join("")}</div>
+        <p class="muted nota">${x.reti.length} reti vicine${x.reti.length ? ": " + x.reti.slice(0, 8).map((n) => `${esc(n.ssid)} (${esc(n.canale)}, ${esc(n.segnale)} dBm)`).join(", ") : ""}.
+        Il cambio canale arriverà con la gestione delle radio.</p></div>`;
+    }).join("");
+  } catch (e) { $("#scansione").innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+  b.disabled = false;
+}
+
+document.addEventListener("click", async (ev) => {
+  const s = ev.target.closest("[data-ap-scan]"), rv = ev.target.closest("[data-ap-riavvia]");
+  if (s) return scansione(s.dataset.apScan, s);
+  if (rv) {
+    const nome = rv.dataset.apRiavvia;
+    if (!confirm(`Riavvio ${nome}? I dispositivi collegati a questo access point perdono il Wi‑Fi per circa un minuto.`)) return;
+    rv.disabled = true;
+    try { await api(`/api/wifi/ap/${encodeURIComponent(nome)}/riavvia`, { method: "POST" }); alert(`${nome} si sta riavviando.`); }
+    catch (e) { alert(e.message); rv.disabled = false; }
+  }
+});
+
+// --- fase 4: orari, protezione, rete ospiti, nuovi AP ------------------------
+const GIORNI = ["L", "M", "M", "G", "V", "S", "D"];
+const POPOLARI = ["tiktok", "instagram", "youtube", "facebook", "snapchat", "whatsapp", "telegram", "discord", "twitch",
+  "roblox", "fortnite", "minecraft", "netflix", "disneyplus", "reddit", "x", "steam", "playstation", "xboxlive", "chatgpt"];
+let servizi = null;
+
+function rigaFascia(f = { giorni: [0, 1, 2, 3, 4], da: "21:30", a: "07:00" }) {
+  return `<div class="fascia"><div class="giorni">${GIORNI.map((g, i) =>
+    `<label><input type="checkbox" value="${i}" ${f.giorni.includes(i) ? "checked" : ""}>${g}</label>`).join("")}</div>
+    <div class="ore">senza Internet dalle <input type="time" class="da" value="${esc(f.da)}"> alle <input type="time" class="a" value="${esc(f.a)}">
+    <button type="button" class="link togli">togli</button></div></div>`;
+}
+
+async function caricaProfilo(mac) {
+  const box = $("#profilo");
+  let p;
+  try {
+    [p, servizi] = await Promise.all([api(`/api/dispositivo/${encodeURIComponent(mac)}/profilo`),
+      servizi ? Promise.resolve(servizi) : api("/api/adguard/servizi").then((r) => r.servizi).catch(() => [])]);
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const pop = servizi.filter((x) => POPOLARI.includes(x.id) || p.servizi.includes(x.id));
+  const cb = (x) => `<label><input type="checkbox" value="${esc(x.id)}" ${p.servizi.includes(x.id) ? "checked" : ""}>${esc(x.nome)}</label>`;
+  box.innerHTML = `${p.in_pausa ? `<p class="avviso">Adesso è in pausa: niente Internet fino alla fine della fascia.</p>` : ""}
+    <label class="riga"><input type="checkbox" id="pr-prot" ${p.protezione ? "checked" : ""}> Protezione bambini: blocca siti per adulti e pericolosi, ricerca sicura (Google, YouTube…)</label>
+    <div><b>App e siti bloccati</b> <button type="button" class="link" id="pr-tutti">mostra tutti</button>
+      <div class="servizi" id="pr-servizi">${pop.map(cb).join("")}</div></div>
+    <div><b>Orari senza Internet</b><div class="modulo" id="pr-fasce">${p.orari.map(rigaFascia).join("")}</div>
+      <button type="button" class="link" id="pr-aggiungi">+ aggiungi fascia</button></div>
+    <button class="btn" id="pr-salva">Salva</button>
+    <p class="muted nota">Protezione e blocchi passano da AdGuard (DNS di casa); gli orari li applica owlnest bloccando Internet come il pulsante qui sopra. Un dispositivo che usa un DNS suo (DoH, VPN) aggira la protezione, non gli orari.</p>
+    <p class="msg" id="m-profilo"></p>`;
+  $("#pr-tutti").onclick = (ev) => {
+    const scelti = [...document.querySelectorAll("#pr-servizi input:checked")].map((i) => i.value);
+    p.servizi = scelti; $("#pr-servizi").innerHTML = servizi.map(cb).join(""); ev.target.remove();
+  };
+  $("#pr-aggiungi").onclick = () => $("#pr-fasce").insertAdjacentHTML("beforeend", rigaFascia());
+  $("#pr-fasce").onclick = (ev) => { if (ev.target.classList.contains("togli")) ev.target.closest(".fascia").remove(); };
+  $("#pr-salva").onclick = async (ev) => {
+    const orari = [...document.querySelectorAll("#pr-fasce .fascia")].map((f) => ({
+      giorni: [...f.querySelectorAll(".giorni input:checked")].map((i) => +i.value),
+      da: f.querySelector(".da").value, a: f.querySelector(".a").value }));
+    const corpo = { protezione: $("#pr-prot").checked, orari,
+      servizi: [...document.querySelectorAll("#pr-servizi input:checked")].map((i) => i.value) };
+    ev.target.disabled = true; msg("#m-profilo", "Applico…");
+    try {
+      const r = await api(`/api/dispositivo/${encodeURIComponent(mac)}/profilo`, { method: "POST", body: JSON.stringify(corpo) });
+      msg("#m-profilo", r.in_pausa ? "Salvato. È in una fascia senza Internet: bloccato adesso." : "Salvato.", "ok");
+      aggiorna();
+    } catch (e) { msg("#m-profilo", e.message, "err"); }
+    ev.target.disabled = false;
+  };
+}
+
+async function disegnaOspiti() {
+  let r;
+  try { r = await api("/api/ospiti"); } catch (e) { $("#ospiti").innerHTML = `<h4>Rete ospiti</h4><p class="err">${esc(e.message)}</p>`; return; }
+  $("#ospiti").innerHTML = `<h4><span class="dot ${r.attiva ? "ok" : ""}"></span>Rete ospiti</h4>
+    <div class="big">${r.attiva ? esc(r.ssid) : "Spenta"}</div>
+    ${r.attiva ? `<dl><dt>Password</dt><dd class="pw"><span class="mono" id="po-testo">••••••••</span><button class="link" id="po-mostra">mostra</button></dd></dl>
+      ${r.qr ? `<img class="qr piccolo" alt="QR della rete ospiti" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}` : ""}`;
+  if (r.attiva) $("#po-mostra").onclick = (ev) => {
+    const t = $("#po-testo"), vis = t.textContent !== "••••••••";
+    t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
+  };
+  const f = $("#f-ospiti");
+  if (!f.ssid.value) { f.ssid.value = r.ssid; f.attiva.checked = r.attiva; }
+}
+
+$("#f-ospiti").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target), b = ev.target.querySelector("button");
+  b.disabled = true; msg("#m-ospiti", "Invio a OpenWISP…");
+  try {
+    await api("/api/ospiti", { method: "POST", body: JSON.stringify({ attiva: f.get("attiva") === "on", ssid: f.get("ssid"), chiave: f.get("chiave") }) });
+    msg("#m-ospiti", "Salvato: gli access point la applicano entro circa 2 minuti.", "ok"); ev.target.chiave.value = "";
+    disegnaOspiti(); disegnaWifi();
+  } catch (e) { msg("#m-ospiti", e.message, "err"); }
+  b.disabled = false;
+};
+
+$("#b-nuovo-ap").onclick = async (ev) => {
+  ev.target.disabled = true;
+  try {
+    const r = await api("/api/ap/nuovo", { method: "POST" });
+    const box = $("#nuovo-ap");
+    box.innerHTML = `<p>Collegati in SSH al nuovo access point come root e incolla:</p>
+      <pre class="conf" id="cmd-ap">${esc(r.comando)}</pre>
+      <button class="btn grigio" type="button" id="b-copia-ap">Copia</button>
+      <p class="muted nota">Il comando scarica lo script, ne controlla l'impronta e lo esegue. Vale ${r.valido_minuti} minuti. Quando ha finito l'AP compare qui sopra; poi usa "Aggiungi al Wi‑Fi di casa".</p>`;
+    box.hidden = false;
+    $("#b-copia-ap").onclick = () => navigator.clipboard?.writeText(r.comando);
+  } catch (e) { alert(e.message); }
+  ev.target.disabled = false;
+};
+
+document.addEventListener("click", async (ev) => {
+  const g = ev.target.closest("[data-ap-gruppo]");
+  if (!g) return;
+  const dentro = g.dataset.val === "1", nome = g.dataset.apGruppo;
+  if (!confirm(dentro ? `Aggiungo ${nome} al Wi‑Fi di casa? Riceverà la rete principale (e quella ospiti se accesa) tramite OpenWISP. Serve che radio0 sia 2,4 GHz e radio1 5 GHz.`
+    : `Tolgo ${nome} dal Wi‑Fi di casa? OpenWISP gli toglierà le reti di owlnest.`)) return;
+  g.disabled = true;
+  try { await api(`/api/ap/${encodeURIComponent(nome)}/gruppo`, { method: "POST", body: JSON.stringify({ wifi: dentro }) }); await aggiorna(); }
+  catch (e) { alert(e.message); g.disabled = false; }
+});
+
+function avvia() {
+  pagina();
+  aggiorna().then(() => location.hash === "#porte" && disegnaPorte());
+  clearInterval(timer); timer = setInterval(aggiorna, 5000);
+}
+avvia();
+
+document.querySelectorAll("button[data-lingua]").forEach((b) => {
+  b.classList.toggle("on", b.dataset.lingua === window.LINGUA);
+  b.onclick = () => window.cambiaLingua(b.dataset.lingua);
+});

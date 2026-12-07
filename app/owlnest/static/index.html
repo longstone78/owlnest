@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>owlnest</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232563eb'/><path d='M9 17a10 10 0 0 1 14 0M12 20a5.5 5.5 0 0 1 8 0' stroke='white' stroke-width='2.4' fill='none' stroke-linecap='round'/><circle cx='16' cy='23' r='1.8' fill='white'/></svg>">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form id="login-form" class="login-box">
+    <h1>owlnest</h1>
+    <p class="muted">Pannello della rete di casa</p>
+    <label>Utente <input name="utente" autocomplete="username" value="admin" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required autofocus></label>
+    <label>Codice dell'app di autenticazione <input name="codice" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+    <button type="submit">Accedi</button>
+    <p id="login-err" class="err" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" class="app" hidden>
+  <header class="top">
+    <button class="menu-btn" id="menu-btn" aria-label="Menu">☰</button>
+    <span class="brand">owlnest</span>
+    <span class="top-stato" id="top-stato"></span>
+    <button class="link" id="logout">Esci</button>
+  </header>
+  <nav class="side" id="side">
+    <a href="#panoramica" data-p="panoramica">Panoramica</a>
+    <a href="#rete" data-p="rete">Rete domestica</a>
+    <a href="#ap" data-p="ap">Wi‑Fi e access point</a>
+    <a href="#porte" data-p="porte">Porte aperte</a>
+    <a href="#vpn" data-p="vpn">VPN</a>
+    <a href="#sistema" data-p="sistema">Aggiornamenti e backup</a>
+    <a href="#certificati" data-p="certificati">Certificati</a>
+    <a href="#registro" data-p="registro">Registro modifiche</a>
+    <a href="#sorgenti" data-p="sorgenti">Stato sorgenti</a>
+    <div class="lingue"><button type="button" data-lingua="en">English</button> · <button type="button" data-lingua="it">Italiano</button></div>
+  </nav>
+  <main id="main">
+    <section id="p-panoramica" class="pagina">
+      <h2>Panoramica</h2>
+      <div class="cards" id="cards"></div>
+      <h3>Dispositivi attivi adesso</h3>
+      <div id="attivi" class="chips"></div>
+    </section>
+
+    <section id="p-rete" class="pagina" hidden>
+      <h2>Rete domestica</h2>
+      <div class="filtri">
+        <div class="tabs" id="tabs">
+          <button data-f="tutti" class="on">Tutti</button>
+          <button data-f="online">Online</button>
+          <button data-f="wifi">Wi‑Fi</button>
+          <button data-f="lan">Cablati</button>
+          <button data-f="offline">Non attivi</button>
+        </div>
+        <input id="cerca" type="search" placeholder="Cerca nome, IP o MAC">
+      </div>
+      <table class="tab">
+        <thead><tr><th></th><th>Nome</th><th class="hide-s">Indirizzo IP</th><th>Connessione</th><th class="hide-s">MAC / produttore</th><th class="hide-s">Ultimo contatto</th></tr></thead>
+        <tbody id="righe"></tbody>
+      </table>
+      <p class="muted" id="conta"></p>
+    </section>
+
+    <section id="p-ap" class="pagina" hidden>
+      <h2>Wi‑Fi e access point</h2>
+      <div class="cards">
+        <div class="card" id="wifi-centrale"></div>
+        <div class="card" id="wifi-modifica"><h4>Cambia la rete</h4>
+          <form id="f-wifi" class="modulo">
+            <label>Nome della rete (SSID)<input name="ssid" required maxlength="32"></label>
+            <label>Nuova password<input name="chiave" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="lascia vuoto per non cambiarla"></label>
+            <button class="btn" type="submit">Applica a tutti gli access point</button>
+            <p class="muted nota">OpenWISP la porta sugli access point del gruppo entro circa 2 minuti. I dispositivi già collegati dovranno ricollegarsi se cambi nome o password.</p>
+            <p class="msg" id="m-wifi"></p>
+          </form></div>
+      </div>
+      <h3>Rete ospiti</h3>
+      <div class="cards">
+        <div class="card" id="ospiti"></div>
+        <div class="card"><h4>Imposta la rete ospiti</h4>
+          <form id="f-ospiti" class="modulo">
+            <label class="riga"><input type="checkbox" name="attiva"> Rete ospiti accesa</label>
+            <label>Nome della rete ospiti<input name="ssid" required maxlength="32"></label>
+            <label>Nuova password<input name="chiave" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="lascia vuoto per non cambiarla"></label>
+            <button class="btn" type="submit">Applica</button>
+            <p class="muted nota">Gli ospiti escono su Internet ma non vedono i dispositivi di casa né gli altri ospiti. Rete 192.168.60.0/24 su ogni access point del gruppo.</p>
+            <p class="msg" id="m-ospiti"></p>
+          </form></div>
+      </div>
+      <h3>Access point</h3>
+      <div id="aps" class="cards"></div>
+      <div id="scansione"></div>
+      <div class="card stretta"><h4>Aggiungi un access point</h4>
+        <p class="muted nota">Serve un OpenWrt 25.12 già collegato alla rete di casa come access point (IP fisso nella LAN, DHCP spento). Il comando installa l'agente OpenWISP e l'utente per owlnest; vale 30 minuti e una volta sola.</p>
+        <button class="btn" id="b-nuovo-ap">Crea il comando di installazione</button>
+        <div id="nuovo-ap" hidden></div></div>
+    </section>
+
+    <section id="p-registro" class="pagina" hidden>
+      <h2>Registro modifiche</h2>
+      <p class="muted">Ogni modifica fatta da owlnest, riuscita o no. Prima di ogni modifica OPNsense salva una revisione della configurazione: se il controllo dopo la modifica fallisce, owlnest torna da solo a quella revisione.</p>
+      <table class="tab"><thead><tr><th>Quando</th><th>Azione</th><th>Dispositivo</th><th class="hide-s">Dettagli</th><th>Esito</th></tr></thead><tbody id="registro"></tbody></table>
+    </section>
+
+    <section id="p-porte" class="pagina" hidden>
+      <h2>Porte aperte verso Internet</h2>
+      <p class="muted">Rende raggiungibile da Internet un servizio di un dispositivo di casa. Apri solo le porte che ti servono: ogni porta aperta è esposta a tutti.</p>
+      <table class="tab"><thead><tr><th>Servizio</th><th>Da Internet</th><th>Verso</th><th>Stato</th><th></th></tr></thead><tbody id="inoltri"></tbody></table>
+      <div class="card stretta"><h4>Apri una porta</h4>
+        <form id="f-porta">
+          <label>Dispositivo<select name="mac" id="porta-disp" required></select></label>
+          <p class="muted nota">Compaiono solo i dispositivi con IP fisso: daglielo prima da Rete domestica.</p>
+          <label>Descrizione<input name="descrizione" required maxlength="60" placeholder="es. server web"></label>
+          <label>Protocollo<select name="protocollo"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcp/udp">TCP e UDP</option></select></label>
+          <label>Porta da Internet<input name="porta_esterna" inputmode="numeric" required class="mono"></label>
+          <label>Porta sul dispositivo<input name="porta_interna" inputmode="numeric" class="mono" placeholder="uguale"></label>
+          <button class="btn" type="submit">Apri porta</button>
+          <p class="msg" id="m-porta"></p>
+        </form></div>
+    </section>
+
+    <section id="p-vpn" class="pagina" hidden>
+      <h2>VPN (accesso da fuori casa)</h2>
+      <p class="muted">WireGuard su OPNsense: da telefono o portatile entri nella rete di casa come se fossi qui.</p>
+      <div class="cards" id="vpn-server"></div>
+      <table class="tab"><thead><tr><th></th><th>Dispositivo</th><th class="hide-s">Indirizzo VPN</th><th>Ultimo collegamento</th><th class="hide-s">Traffico ↓/↑</th><th></th></tr></thead><tbody id="vpn-disp"></tbody></table>
+      <div class="card stretta"><h4>Aggiungi un dispositivo</h4>
+        <form id="f-vpn">
+          <label>Nome<input name="nome" required maxlength="32" placeholder="es. telefono-mario"></label>
+          <label class="riga"><input type="checkbox" name="tutto_traffico"> Fai passare tutto il traffico da casa (anche la navigazione)</label>
+          <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+          <button class="btn" type="submit">Crea e mostra QR</button>
+          <p class="msg" id="m-vpn"></p>
+        </form>
+        <div id="vpn-qr" hidden></div></div>
+    </section>
+
+    <section id="p-sistema" class="pagina" hidden>
+      <h2>Aggiornamenti e backup</h2>
+      <div class="cards">
+        <div class="card" id="fw"></div>
+        <div class="card" id="fw-ap"></div>
+      </div>
+      <div class="card stretta"><h4>Backup della configurazione</h4>
+        <p class="muted nota">Scarica il config.xml di OPNsense. Contiene password e chiavi: conservalo in un posto sicuro.</p>
+        <form id="f-backup">
+          <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+          <button class="btn" type="submit">Scarica backup</button>
+          <p class="msg" id="m-backup"></p>
+        </form></div>
+      <h3>Ultime revisioni della configurazione</h3>
+      <p class="muted">OPNsense ne salva una a ogni modifica. Per tornare a una di queste: OPNsense → Sistema → Configurazione → Cronologia.</p>
+      <table class="tab"><thead><tr><th>Quando</th><th>Modifica</th><th class="hide-s">Utente</th></tr></thead><tbody id="revisioni"></tbody></table>
+    </section>
+
+    <section id="p-certificati" class="pagina" hidden>
+      <h2>Certificati</h2>
+      <p class="muted">I certificati HTTPS della casa e il Trust di OPNsense. Rosso = scaduto, giallo = scade entro 30 giorni.</p>
+      <div class="cards">
+        <div class="card" id="ca-casa"></div>
+      </div>
+      <h3>Servizi di casa</h3>
+      <p class="muted">Il certificato che ogni servizio presenta adesso. "Garantito" vuol dire firmato dalla CA di casa con il nome giusto.</p>
+      <table class="tab"><thead><tr><th></th><th>Servizio</th><th class="hide-s">Firmato da</th><th>Scade</th><th class="hide-s">Garantito</th></tr></thead><tbody id="cert-servizi"></tbody></table>
+      <h3>Trust di OPNsense</h3>
+      <table class="tab"><thead><tr><th></th><th>Nome</th><th class="hide-s">Tipo</th><th class="hide-s">Firmato da</th><th>Scade</th><th></th></tr></thead><tbody id="cert-opn"></tbody></table>
+      <p class="msg" id="m-cert"></p>
+    </section>
+
+    <section id="p-sorgenti" class="pagina" hidden>
+      <h2>Stato sorgenti</h2>
+      <p class="muted">Da dove arrivano i dati e quando sono stati letti l'ultima volta.</p>
+      <table class="tab"><thead><tr><th>Sorgente</th><th>Ultima lettura</th><th>Errore</th></tr></thead><tbody id="sorgenti"></tbody></table>
+    </section>
+  </main>
+</div>
+
+<div id="dettaglio" class="drawer" hidden>
+  <button class="link chiudi" id="chiudi">Chiudi ✕</button>
+  <div id="dettaglio-corpo"></div>
+</div>
+<script src="/static/i18n.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

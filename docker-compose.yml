@@ -1,0 +1,29 @@
+# owlnest: the app plus Caddy in front (HTTPS with its own local CA).
+# Before the first start: cp .env.example .env, fill it in, and put aps.json in ./config (see README).
+services:
+  owlnest:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      OWLNEST_TLS_PROBE_HOST: caddy   # to check owlnest's own certificate from inside the network
+    volumes:
+      - ./config:/config:ro          # aps.json, ca.pem (your local CA), opnsense.pem if needed
+      - ./data:/data                 # SQLite: names, profiles, log of changes
+    networks: [hub]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["443:443", "80:80"]
+    environment:
+      OWLNEST_DOMAIN: ${OWLNEST_DOMAIN:-owlnest.home.arpa}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data             # holds the local CA (pki/authorities/local): back it up
+    networks: [hub]
+
+networks:
+  hub: {}
+volumes:
+  caddy-data: {}
