@@ -306,6 +306,7 @@ async def api_stato(request: Request):
         "internet": _wan(opn),
         "router": router,
         "dispositivi": disp,
+        "nomi_ap": ctx["reg"].nomi_ap(),
         "ap": sorted(aps, key=lambda a: a["nome"]),
         "openwisp": stato["openwisp"],
         "errori": stato["errori"],
@@ -696,8 +697,8 @@ async def api_wifi(request: Request):
     for d in stato["openwisp"]:
         if d.get("gruppo") != g["id"]:
             continue
-        a = next((v for k, v in stato["ap"].items() if _stesso_ap(d, k, v)), {})
-        membri.append({"nome": d["nome"], "config": d.get("config"), "online": a.get("online", False),
+        nome, a = next(((k, v) for k, v in stato["ap"].items() if _stesso_ap(d, k, v)), (d["nome"], {}))
+        membri.append({"nome": nome, "config": d.get("config"), "online": a.get("online", False),
                        "radio": [r for r in a.get("radio", []) if r.get("ssid") == ssid]})
     return {"ssid": ssid, "chiave": chiave, "membri": membri, "qr": qr_svg(qr_wifi(ssid, chiave)) if ssid and chiave else None}
 
@@ -1176,6 +1177,33 @@ async def _controlla_radio(nome: str) -> None:
     radio = await _ubus(ap.radio_fisiche) if ap else {}
     if radio.get("radio0") != "2g" or radio.get("radio1") != "5g":
         raise HTTPException(400, f"Il template Wi‑Fi vuole radio0 = 2,4 GHz e radio1 = 5 GHz; questo AP ha {radio or 'nessuna radio'}")
+
+
+def valida_etichetta(v: str, nome: str, ap: list[str], usate: dict[str, str]) -> str:
+    """Nome mostrato per un AP: vuoto = torna al nome interno; niente doppioni."""
+    v = (v or "").strip()
+    if len(v) > 32 or not v.isprintable():
+        raise HTTPException(400, "Nome dell'access point: al massimo 32 caratteri")
+    altri = {usate.get(n, n).casefold() for n in ap if n != nome}
+    if v.casefold() in altri:
+        raise HTTPException(400, "C'è già un access point con questo nome")
+    return "" if v == nome else v
+
+
+@app.post("/api/ap/{nome}/rinomina")
+async def api_ap_rinomina(nome: str, request: Request):
+    u = scrittura(request)
+    if nome not in ctx["aps"]:
+        raise HTTPException(404, "access point sconosciuto")
+    reg: Registro = ctx["reg"]
+    etichetta = valida_etichetta(str((await request.json()).get("etichetta", "")), nome, list(ctx["aps"]), reg.nomi_ap())
+
+    async def fn():
+        reg.rinomina_ap(nome, etichetta)
+        return {}
+
+    await esegui(request, u, "rinomina AP", nome, {"etichetta": etichetta}, fn)
+    return {"ok": True}
 
 
 @app.post("/api/ap/{nome}/gruppo")

@@ -27,6 +27,8 @@ class Registro:
               servizi TEXT NOT NULL DEFAULT '[]', orari TEXT NOT NULL DEFAULT '[]', aggiornato REAL);
             CREATE TABLE IF NOT EXISTS ap_aggiunti (
               nome TEXT PRIMARY KEY, url TEXT NOT NULL, aggiunto REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS ap_nomi (
+              nome TEXT PRIMARY KEY, etichetta TEXT NOT NULL);
         """)
         self.db.commit()
 
@@ -67,6 +69,17 @@ class Registro:
         self.db.commit()
 
     # --- access point aggiunti dal pannello (fase 4) ---
+    def nomi_ap(self) -> dict[str, str]:
+        """Nomi scelti dall'utente per gli AP: solo per il pannello, il nome interno non cambia."""
+        return dict(self.db.execute("SELECT nome, etichetta FROM ap_nomi"))
+
+    def rinomina_ap(self, nome: str, etichetta: str) -> None:
+        if etichetta:
+            self.db.execute("INSERT OR REPLACE INTO ap_nomi (nome, etichetta) VALUES (?,?)", (nome, etichetta))
+        else:
+            self.db.execute("DELETE FROM ap_nomi WHERE nome = ?", (nome,))
+        self.db.commit()
+
     def ap_aggiunti(self) -> list[dict]:
         return [{"nome": r[0], "url": r[1]} for r in self.db.execute("SELECT nome, url FROM ap_aggiunti ORDER BY nome")]
 

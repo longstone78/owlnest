@@ -2,6 +2,8 @@
 // owlnest: tutti i testi che arrivano dalla rete passano da esc().
 
 const $ = (s) => document.querySelector(s);
+// nome scelto dall'utente per un AP; le chiamate continuano a usare quello interno
+const nomeAP = (n) => dati?.nomi_ap?.[n] || n;
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let dati = null, filtro = "tutti", timer = null;
 
@@ -34,7 +36,7 @@ const barre = (n) => `<span class="bars" title="${n}/4">${[1, 2, 3, 4].map((i) =
 
 function connessione(d) {
   if (d.connessione === "wifi" && d.wifi) {
-    return `${barre(d.wifi.tacche)}Wi‑Fi ${esc(d.wifi.band)}<span class="sub">${esc(d.wifi.ap)} · ${esc(d.wifi.signal)} dBm</span>`;
+    return `${barre(d.wifi.tacche)}Wi‑Fi ${esc(d.wifi.band)}<span class="sub">${esc(nomeAP(d.wifi.ap))} · ${esc(d.wifi.signal)} dBm</span>`;
   }
   if (d.connessione === "lan") return `LAN<span class="sub">${esc(d.rete)}</span>`;
   return `<span class="muted">non attivo</span>`;
@@ -82,7 +84,7 @@ function disegna() {
       <dl><dt>Wi‑Fi</dt><dd>${wifiCl}</dd><dt>LAN</dt><dd>${online.length - wifiCl}</dd><dt>Conosciuti</dt><dd>${d.dispositivi.length}</dd></dl></div>
     <div class="card clic" data-vai="ap"><h4><span class="dot ${apOn.length === d.ap.length ? "ok" : "warn"}"></span>Access point</h4>
       <div class="big">${apOn.length} di ${d.ap.length} online</div>
-      <dl>${d.ap.map((a) => `<dt>${esc(a.nome)}</dt><dd>${a.online ? `${a.clienti.length} client` : "offline"}</dd>`).join("")}</dl></div>
+      <dl>${d.ap.map((a) => `<dt>${esc(nomeAP(a.nome))}</dt><dd>${a.online ? `${a.clienti.length} client` : "offline"}</dd>`).join("")}</dl></div>
     <div class="card"><h4><span class="dot ${r.versione ? "ok" : "bad"}"></span>Router OPNsense</h4>
       <div class="big">${esc((r.versione || "—").replace(/-amd64$/, ""))}</div>
       <dl><dt>Acceso da</dt><dd>${esc(r.uptime || "—")}</dd><dt>Carico</dt><dd>${esc(r.carico || "—")}</dd>
@@ -121,7 +123,7 @@ function disegnaRete() {
 function disegnaAP() {
   $("#aps").innerHTML = dati.ap.map((a) => {
     const ow = a.openwisp;
-    return `<div class="card"><h4><span class="dot ${a.online ? "ok" : "bad"}"></span>${esc(a.nome)}</h4>
+    return `<div class="card"><h4><span class="dot ${a.online ? "ok" : "bad"}"></span>${esc(nomeAP(a.nome))}<button class="link" data-ap-rinomina="${esc(a.nome)}">rinomina</button></h4>
       <div class="big">${a.online ? `${a.clienti.length} client` : "Offline"}</div>
       <dl><dt>Modello</dt><dd>${esc(a.modello || "—")}</dd><dt>Firmware</dt><dd>${esc(a.versione || "—")}</dd>
       <dt>Acceso da</dt><dd>${durata(a.uptime)}</dd>
@@ -145,7 +147,7 @@ function dettaglio(mac) {
       <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
       <dt>Produttore</dt><dd>${esc(x.produttore || "—")}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
-      ${w ? `<dt>Access point</dt><dd>${esc(w.ap)}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
+      ${w ? `<dt>Access point</dt><dd>${esc(nomeAP(w.ap))}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
         <dt>Segnale</dt><dd>${barre(w.tacche)}${esc(w.signal)} dBm</dd>
         <dt>Velocità ↓/↑</dt><dd>${bps((w.tx_rate || 0) * 1000)} / ${bps((w.rx_rate || 0) * 1000)}</dd>
         <dt>Traffico ↓/↑</dt><dd>${byte(w.tx_bytes)} / ${byte(w.rx_bytes)}</dd>` : ""}
@@ -167,10 +169,10 @@ function dettaglio(mac) {
         <p class="msg" id="m-blocco"></p></div>
       <div class="card"><h4>Orari e protezione</h4><div id="profilo" class="modulo"><p class="muted">Carico…</p></div></div>
       ${w ? `<div class="card"><h4>Wi‑Fi</h4>
-        <p class="nota-stato">Collegato a ${esc(w.ap)} su ${esc(w.band)}.</p>
+        <p class="nota-stato">Collegato a ${esc(nomeAP(w.ap))} su ${esc(w.band)}.</p>
         <div class="modulo">
           ${destinazioni(w).length ? `<label>Sposta su<select id="sposta-dest">${destinazioni(w).map((d) =>
-            `<option value="${esc(d.ap)}|${esc(d.iface)}">${esc(d.ap)} · ${esc(d.banda)} · canale ${esc(d.canale)}</option>`).join("")}</select></label>
+            `<option value="${esc(d.ap)}|${esc(d.iface)}">${esc(nomeAP(d.ap))} · ${esc(d.banda)} · canale ${esc(d.canale)}</option>`).join("")}</select></label>
           <button class="btn" id="b-sposta">Sposta</button>` : ""}
           <button class="btn grigio" id="b-disconnetti">Disconnetti dal Wi‑Fi</button>
           <p class="muted nota">"Sposta" chiede al dispositivo di passare all'altro access point o banda (802.11v): quasi tutti i telefoni e portatili recenti accettano. "Disconnetti" lo fa ricollegare da capo.</p>
@@ -363,7 +365,7 @@ async function disegnaSistema() {
       <button class="btn rosso" type="submit">Installa aggiornamenti</button></form>` : ""}
     <p class="msg" id="m-fw"></p></div>`;
   $("#fw-ap").innerHTML = `<h4>Access point</h4><dl>${r.ap.map((a) =>
-    `<dt><span class="dot ${a.online ? "ok" : "bad"}"></span>${esc(a.nome)}</dt><dd>${esc(a.versione || "offline")}${a.da_aggiornare ? `<span class="sub err">disponibile OpenWrt ${esc(a.ultima)}</span>` : ""}
+    `<dt><span class="dot ${a.online ? "ok" : "bad"}"></span>${esc(nomeAP(a.nome))}</dt><dd>${esc(a.versione || "offline")}${a.da_aggiornare ? `<span class="sub err">disponibile OpenWrt ${esc(a.ultima)}</span>` : ""}
       <div class="fw-ap" data-fw-ap="${esc(a.nome)}"></div></dd>`).join("")}</dl>
     <p class="muted nota">L'aggiornamento ricostruisce il firmware su sysupgrade.openwrt.org con gli stessi pacchetti: la configurazione resta, l'access point si riavvia (Wi‑Fi assente qualche minuto).</p>`;
   r.ap.filter((a) => a.online).forEach((a) => disegnaFirmwareAP(a.nome));
@@ -476,7 +478,7 @@ async function disegnaFirmwareAP(nome, seguendo = false) {
   el.querySelector("[data-fw-form]")?.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const dove = f.da !== f.a ? `OpenWrt ${f.a}` : `${f.pacchetti_vecchi} pacchetti aggiornati`;
-    if (!confirm(`Aggiorno ${nome} (${dove})? L'access point si riavvia e il suo Wi‑Fi manca per qualche minuto.`)) return;
+    if (!confirm(`Aggiorno ${nomeAP(nome)} (${dove})? L'access point si riavvia e il suo Wi‑Fi manca per qualche minuto.`)) return;
     avvia("aggiorna", { codice: new FormData(ev.target).get("codice") });
   });
   // durante un'operazione si ricontrolla ogni 5 s; dopo un aggiornamento l'AP sparisce per il riavvio
@@ -524,7 +526,7 @@ async function disegnaWifi() {
   $("#wifi-centrale").innerHTML = `<h4>Rete Wi‑Fi principale</h4>
     <div class="big">${esc(r.ssid)}</div>
     <dl><dt>Password</dt><dd class="pw"><span class="mono" id="pw-testo">••••••••</span><button class="link" id="pw-mostra">mostra</button></dd>
-    ${r.membri.map((m) => `<dt><span class="dot ${m.config === "applied" ? "ok" : "warn"}"></span>${esc(m.nome)}</dt><dd>${stato(m.config)}</dd>`).join("")
+    ${r.membri.map((m) => `<dt><span class="dot ${m.config === "applied" ? "ok" : "warn"}"></span>${esc(nomeAP(m.nome))}</dt><dd>${stato(m.config)}</dd>`).join("")
       || `<dt>Access point</dt><dd>nessuno nel gruppo</dd>`}</dl>
     ${r.qr ? `<p class="muted nota">Per collegare un telefono: inquadrare il QR con la fotocamera.</p>
       <img class="qr piccolo" alt="QR per collegarsi al Wi‑Fi" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}
@@ -555,13 +557,13 @@ $("#f-wifi").onsubmit = async (ev) => {
 
 async function scansione(nome, b) {
   b.disabled = true;
-  $("#scansione").innerHTML = `<div class="card"><h4>Scansione di ${esc(nome)}</h4><p class="muted">Scansione in corso, qualche secondo…</p></div>`;
+  $("#scansione").innerHTML = `<div class="card"><h4>Scansione di ${esc(nomeAP(nome))}</h4><p class="muted">Scansione in corso, qualche secondo…</p></div>`;
   try {
     const r = await api(`/api/wifi/ap/${encodeURIComponent(nome)}/scansione`);
     $("#scansione").innerHTML = r.radio.map((x) => {
       const max = Math.max(1, ...Object.values(x.per_canale));
       const canali = [...new Set([...Object.keys(x.per_canale).map(Number), x.canale, x.consigliato])].sort((a, b) => a - b);
-      return `<div class="card"><h4>${esc(nome)} · ${esc(x.banda)}</h4>
+      return `<div class="card"><h4>${esc(nomeAP(nome))} · ${esc(x.banda)}</h4>
         <p>Canale attuale <b>${esc(x.canale)}</b> · più libero <b>${esc(x.consigliato)}</b>${x.canale === x.consigliato ? " (sei già lì)" : ""}</p>
         <div class="barre-canali">${canali.map((c) => `<div class="${c === x.canale ? "tuo" : ""}"><span>canale ${c}</span>
           <i class="w${Math.round(((x.per_canale[c] || 0) / max) * 6)}"></i><span>${x.per_canale[c] || 0}</span></div>`).join("")}</div>
@@ -577,9 +579,9 @@ document.addEventListener("click", async (ev) => {
   if (s) return scansione(s.dataset.apScan, s);
   if (rv) {
     const nome = rv.dataset.apRiavvia;
-    if (!confirm(`Riavvio ${nome}? I dispositivi collegati a questo access point perdono il Wi‑Fi per circa un minuto.`)) return;
+    if (!confirm(`Riavvio ${nomeAP(nome)}? I dispositivi collegati a questo access point perdono il Wi‑Fi per circa un minuto.`)) return;
     rv.disabled = true;
-    try { await api(`/api/wifi/ap/${encodeURIComponent(nome)}/riavvia`, { method: "POST" }); alert(`${nome} si sta riavviando.`); }
+    try { await api(`/api/wifi/ap/${encodeURIComponent(nome)}/riavvia`, { method: "POST" }); alert(`${nomeAP(nome)} si sta riavviando.`); }
     catch (e) { alert(e.message); rv.disabled = false; }
   }
 });
@@ -687,10 +689,10 @@ async function disegnaReti() {
   const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span></td><td>—</td>
     ${reti.ap.map((a) => `<td><input type="checkbox" disabled ${f.ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}<td></td></tr>`).join("");
   const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan}</td>
-    ${reti.ap.map((a) => `<td><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${a.nome}`)}" ${a.reti.includes(r.id) ? "checked" : ""} ${a.config ? "" : "disabled"}></td>`).join("")}
+    ${reti.ap.map((a) => `<td><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${a.reti.includes(r.id) ? "checked" : ""} ${a.config ? "" : "disabled"}></td>`).join("")}
     <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
   $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
-    ${reti.ap.map((a) => `<th>${esc(a.nome)}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
+    ${reti.ap.map((a) => `<th>${esc(nomeAP(a.nome))}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
     <tbody>${fisse}${righe}</tbody></table></div>`;
   if (reti.ap.some((a) => a.config === "modified")) setTimeout(() => location.hash === "#ap" && disegnaReti(), 15000);
 }
@@ -731,11 +733,20 @@ $("#f-reti").onsubmit = async (ev) => {
 };
 
 document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-ap-rinomina]");
+  if (!b) return;
+  const nome = b.dataset.apRinomina, etichetta = prompt("Nuovo nome per questo access point (vuoto = nome originale):", nomeAP(nome));
+  if (etichetta === null) return;
+  try { await api(`/api/ap/${encodeURIComponent(nome)}/rinomina`, { method: "POST", body: JSON.stringify({ etichetta }) }); await aggiorna(); }
+  catch (e) { alert(e.message); }
+});
+
+document.addEventListener("click", async (ev) => {
   const g = ev.target.closest("[data-ap-gruppo]");
   if (!g) return;
   const dentro = g.dataset.val === "1", nome = g.dataset.apGruppo;
-  if (!confirm(dentro ? `Aggiungo ${nome} al Wi‑Fi di casa? Riceverà la rete principale (e quella ospiti se accesa) tramite OpenWISP. Serve che radio0 sia 2,4 GHz e radio1 5 GHz.`
-    : `Tolgo ${nome} dal Wi‑Fi di casa? OpenWISP gli toglierà le reti di owlnest.`)) return;
+  if (!confirm(dentro ? `Aggiungo ${nomeAP(nome)} al Wi‑Fi di casa? Riceverà la rete principale (e quella ospiti se accesa) tramite OpenWISP. Serve che radio0 sia 2,4 GHz e radio1 5 GHz.`
+    : `Tolgo ${nomeAP(nome)} dal Wi‑Fi di casa? OpenWISP gli toglierà le reti di owlnest.`)) return;
   g.disabled = true;
   try { await api(`/api/ap/${encodeURIComponent(nome)}/gruppo`, { method: "POST", body: JSON.stringify({ wifi: dentro }) }); await aggiorna(); }
   catch (e) { alert(e.message); g.disabled = false; }

@@ -465,5 +465,10 @@
   "togli rete dall'AP": "remove network from AP",
   "OpenWISP ha rifiutato la modifica (errore": "OpenWISP rejected the change (error",
   "OpenWISP ha rifiutato la modifica (errore {})": "OpenWISP rejected the change (error {})",
-  "Su questo AP la LAN non è un semplice br-lan: la VLAN non passerebbe": "On this AP the LAN is not a plain br-lan: the VLAN would not get through"
+  "Su questo AP la LAN non è un semplice br-lan: la VLAN non passerebbe": "On this AP the LAN is not a plain br-lan: the VLAN would not get through",
+  "C'è già un access point con questo nome": "There is already an access point with this name",
+  "Nome dell'access point: al massimo 32 caratteri": "Access point name: 32 characters at most",
+  "Nuovo nome per questo access point (vuoto = nome originale):": "New name for this access point (empty = original name):",
+  "rinomina AP": "rename AP",
+  "rinomina": "rename"
 }
