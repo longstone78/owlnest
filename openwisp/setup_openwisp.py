@@ -89,44 +89,44 @@ TEMPLATES = json.loads(r"""
    {
     "limit": "150",
     "start": "100",
-    "interface": "owlnest_guest",
+    "interface": "owl_guest",
     "leasetime": "1h",
     "config_name": "dhcp",
     "dhcp_option": [
      "6,192.168.60.1"
     ],
-    "config_value": "owlnest_guest"
+    "config_value": "owl_guest"
    }
   ],
   "firewall": [
    {
-    "name": "owlnest_guest",
+    "name": "owl_guest",
     "input": "REJECT",
     "output": "ACCEPT",
     "forward": "REJECT",
     "network": [
-     "owlnest_guest"
+     "owl_guest"
     ],
     "config_name": "zone",
-    "config_value": "owlnest_guest"
+    "config_value": "owl_guest"
    },
    {
-    "src": "owlnest_guest",
+    "src": "owl_guest",
     "dest": "lan",
     "config_name": "forwarding",
-    "config_value": "owlnest_guest_lan"
+    "config_value": "owl_guest_lan"
    },
    {
-    "src": "owlnest_guest",
+    "src": "owl_guest",
     "name": "owlnest-ospiti-dhcp",
     "proto": "udp",
     "target": "ACCEPT",
     "dest_port": "67-68",
     "config_name": "rule",
-    "config_value": "owlnest_guest_dhcp"
+    "config_value": "owl_guest_dhcp"
    },
    {
-    "src": "owlnest_guest",
+    "src": "owl_guest",
     "name": "owlnest-ospiti-dns",
     "proto": [
      "tcp",
@@ -135,10 +135,10 @@ TEMPLATES = json.loads(r"""
     "target": "ACCEPT",
     "dest_port": "53",
     "config_name": "rule",
-    "config_value": "owlnest_guest_dns"
+    "config_value": "owl_guest_dns"
    },
    {
-    "src": "owlnest_guest",
+    "src": "owl_guest",
     "dest": "lan",
     "name": "owlnest-ospiti-niente-reti-private",
     "proto": "all",
@@ -149,7 +149,7 @@ TEMPLATES = json.loads(r"""
      "172.16.0.0/12"
     ],
     "config_name": "rule",
-    "config_value": "owlnest_guest_nolan"
+    "config_value": "owl_guest_nolan"
    },
    {
     "src": "lan",
@@ -158,14 +158,14 @@ TEMPLATES = json.loads(r"""
     "src_ip": "192.168.60.0/24",
     "target": "MASQUERADE",
     "config_name": "nat",
-    "config_value": "owlnest_guest_nat"
+    "config_value": "owl_guest_nat"
    }
   ],
   "interfaces": [
    {
-    "name": "owlnest_guest",
+    "name": "owl_guest",
     "type": "bridge",
-    "network": "owlnest_guest",
+    "network": "owl_guest",
     "addresses": [
      {
       "mask": 24,
@@ -185,7 +185,7 @@ TEMPLATES = json.loads(r"""
      "radio": "radio0",
      "isolate": true,
      "network": [
-      "owlnest_guest"
+      "owl_guest"
      ],
      "encryption": {
       "key": "{{ owlnest_ospiti_key }}",
@@ -203,7 +203,7 @@ TEMPLATES = json.loads(r"""
      "radio": "radio1",
      "isolate": true,
      "network": [
-      "owlnest_guest"
+      "owl_guest"
      ],
      "encryption": {
       "key": "{{ owlnest_ospiti_key }}",
