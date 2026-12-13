@@ -200,6 +200,11 @@ async def _errore_azione(request: Request, e: ErroreAzione):
     return JSONResponse({"detail": str(e)}, status_code=400)
 
 
+def _stesso_ap(d: dict, nome: str, a: dict) -> bool:
+    """Dispositivo OpenWISP d = AP owlnest? Senza hostname l'agente usa il MAC (74:42:…), l'hostname diventa 74-42-…"""
+    return d["nome"].replace(":", "-") in (a.get("hostname"), nome)
+
+
 def utente(request: Request) -> str:
     t = request.cookies.get("owlnest") or ""
     u, scad = sessioni.get(t, ("", 0.0))
@@ -287,9 +292,8 @@ async def api_stato(request: Request):
                         "in_pausa": x["mac"] in pausa} if p else None
         if x["wifi"]:
             x["wifi"]["tacche"] = qualita_segnale(x["wifi"].get("signal"))
-    ow = {x["nome"]: x for x in stato["openwisp"]}
     for a in aps:
-        a["openwisp"] = ow.get(a.get("hostname") or a["nome"]) or ow.get(a["nome"])
+        a["openwisp"] = next((d for d in stato["openwisp"] if _stesso_ap(d, a["nome"], a)), None)
         a["nel_gruppo_wifi"] = bool(a["openwisp"] and ctx.get("gruppo_wifi_id") and a["openwisp"].get("gruppo") == ctx["gruppo_wifi_id"])
     router = None
     if opn:
@@ -691,7 +695,7 @@ async def api_wifi(request: Request):
     for d in stato["openwisp"]:
         if d.get("gruppo") != g["id"]:
             continue
-        a = stato["ap"].get(d["nome"]) or {}
+        a = next((v for k, v in stato["ap"].items() if _stesso_ap(d, k, v)), {})
         membri.append({"nome": d["nome"], "config": d.get("config"), "online": a.get("online", False),
                        "radio": [r for r in a.get("radio", []) if r.get("ssid") == ssid]})
     return {"ssid": ssid, "chiave": chiave, "membri": membri, "qr": qr_svg(qr_wifi(ssid, chiave)) if ssid and chiave else None}
@@ -1078,7 +1082,7 @@ async def api_ap_gruppo(nome: str, request: Request):
     dentro = bool((await request.json()).get("wifi"))
     ow = _ow()
     a = stato["ap"].get(nome) or {}
-    d = next((x for x in stato["openwisp"] if x["nome"] in (a.get("hostname"), nome)), None)
+    d = next((x for x in stato["openwisp"] if _stesso_ap(x, nome, a)), None)
     if not d:
         raise HTTPException(400, "Questo access point non è (ancora) registrato in OpenWISP")
     g = await ow.gruppo(GRUPPO_WIFI)

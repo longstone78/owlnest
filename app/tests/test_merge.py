@@ -175,3 +175,11 @@ def test_host_statico_senza_mac_per_ip():
     hosts = [{"host": "owlnest", "ip": "192.168.50.13", "hwaddr": ""}]
     r = unisci_dispositivi(leases=[], static_hosts=hosts, arp=arp, discovery=[], wifi_clients=[], adesso=ADDESSO)
     assert [x["nome"] for x in r] == ["owlnest"]
+
+
+def test_stesso_ap_nome_mac_openwisp():
+    from owlnest.main import _stesso_ap
+    d = {"nome": "74:42:7F:27:E7:97"}
+    assert _stesso_ap(d, "OpenWrt", {"hostname": "74-42-7F-27-E7-97"})
+    assert _stesso_ap({"nome": "ap-nuovo"}, "ap-nuovo", {})
+    assert not _stesso_ap(d, "OpenWrt", {"hostname": "ap-test"})
