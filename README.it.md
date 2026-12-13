@@ -51,7 +51,7 @@ Regola generale: le impostazioni persistenti risiedono nel sistema che le applic
 ```bash
 git clone https://github.com/<you>/owlnest.git && cd owlnest
 cp .env.example .env && chmod 600 .env
-mkdir -p config data && cp config/aps.example.json config/aps.json
+mkdir -p config data && sudo chown 10001 data && cp config/aps.example.json config/aps.json
 docker compose build
 docker compose run --rm owlnest python -m owlnest.crea_admin   # password admin + 2FA, incolla in .env
 ```

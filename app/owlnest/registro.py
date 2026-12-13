@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -10,6 +11,10 @@ from pathlib import Path
 class Registro:
     def __init__(self, percorso: str | Path):
         Path(percorso).parent.mkdir(parents=True, exist_ok=True)
+        # SQLite crea il journal accanto al file: con la cartella non scrivibile ogni scrittura fallirebbe più tardi
+        if not os.access(Path(percorso).parent, os.W_OK):
+            raise RuntimeError(f"{Path(percorso).parent} non è scrivibile dall'utente {os.getuid()}: "
+                               f"sudo chown {os.getuid()} {Path(percorso).parent}")
         self.db = sqlite3.connect(str(percorso), check_same_thread=False)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS azioni (
