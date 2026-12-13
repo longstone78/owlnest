@@ -155,3 +155,4 @@ html.i18n-attesa body { visibility: hidden; }
 .side .lingue { margin-top: 16px; padding: 8px 23px; color: var(--muted); font-size: 13px; }
 .side .lingue button { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .side .lingue button.on { color: var(--text); font-weight: 600; }
+.scorri { overflow-x: auto; }

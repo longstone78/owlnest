@@ -232,7 +232,7 @@ function pagina() {
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
-  if (p === "ap") { disegnaWifi(); disegnaOspiti(); }
+  if (p === "ap") { disegnaWifi(); disegnaOspiti(); disegnaReti(); }
   if (p === "vpn") disegnaVPN();
   if (p === "sistema") disegnaSistema();
   if (p === "certificati") disegnaCertificati();
@@ -677,6 +677,57 @@ $("#b-nuovo-ap").onclick = async (ev) => {
     $("#b-copia-ap").onclick = () => navigator.clipboard?.writeText(r.comando);
   } catch (e) { alert(e.message); }
   ev.target.disabled = false;
+};
+
+let reti = null;
+
+async function disegnaReti() {
+  try { reti = await api("/api/reti"); } catch (e) { $("#reti").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!reti.ap.length) { $("#reti").innerHTML = `<p class="muted">Nessun access point registrato in OpenWISP.</p>`; return; }
+  const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span></td><td>—</td>
+    ${reti.ap.map((a) => `<td><input type="checkbox" disabled ${f.ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}<td></td></tr>`).join("");
+  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan}</td>
+    ${reti.ap.map((a) => `<td><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${a.nome}`)}" ${a.reti.includes(r.id) ? "checked" : ""} ${a.config ? "" : "disabled"}></td>`).join("")}
+    <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
+  $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
+    ${reti.ap.map((a) => `<th>${esc(a.nome)}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
+    <tbody>${fisse}${righe}</tbody></table></div>`;
+  if (reti.ap.some((a) => a.config === "modified")) setTimeout(() => location.hash === "#ap" && disegnaReti(), 15000);
+}
+
+$("#reti").onchange = async (ev) => {
+  const c = ev.target.closest("[data-rete]");
+  if (!c) return;
+  c.disabled = true;
+  try { await api(`/api/reti/${encodeURIComponent(c.dataset.rete)}/ap/${encodeURIComponent(c.dataset.ap)}`, { method: "POST", body: JSON.stringify({ acceso: c.checked }) }); }
+  catch (e) { alert(e.message); }
+  disegnaReti();
+};
+
+$("#reti").onclick = async (ev) => {
+  const m = ev.target.closest("[data-rete-mod]"), d = ev.target.closest("[data-rete-del]");
+  if (m) {
+    const r = reti.reti.find((x) => x.id === m.dataset.reteMod), f = $("#f-reti");
+    f.elements.id.value = r.id; f.ssid.value = r.ssid; f.vlan.value = r.vlan; f.isola.checked = r.isola; f.ssid.focus();
+    return;
+  }
+  if (!d || !confirm("Elimino questa rete? Prima deve essere tolta da tutti gli access point.")) return;
+  try { await api(`/api/reti/${encodeURIComponent(d.dataset.reteDel)}/elimina`, { method: "POST", body: "{}" }); } catch (e) { alert(e.message); }
+  disegnaReti();
+};
+
+$("#f-reti").onreset = (ev) => { ev.target.elements.id.value = ""; msg("#m-reti", ""); };
+
+$("#f-reti").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target), id = f.get("id"), b = ev.target.querySelector("[type=submit]");
+  b.disabled = true; msg("#m-reti", "Invio a OpenWISP…");
+  try {
+    await api(id ? `/api/reti/${encodeURIComponent(id)}` : "/api/reti", { method: "POST",
+      body: JSON.stringify({ ssid: f.get("ssid"), vlan: f.get("vlan"), chiave: f.get("chiave"), isola: f.get("isola") === "on" }) });
+    ev.target.reset(); msg("#m-reti", "Rete salvata.", "ok"); disegnaReti();
+  } catch (e) { msg("#m-reti", e.message, "err"); }
+  b.disabled = false;
 };
 
 document.addEventListener("click", async (ev) => {

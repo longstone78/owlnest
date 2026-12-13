@@ -92,6 +92,19 @@
             <p class="msg" id="m-ospiti"></p>
           </form></div>
       </div>
+      <h3>Reti su VLAN</h3>
+      <div id="reti"></div>
+      <div class="card stretta"><h4>Nuova rete o modifica</h4>
+        <form id="f-reti">
+          <input type="hidden" name="id">
+          <label>Nome della rete (SSID)<input name="ssid" required maxlength="32"></label>
+          <label>VLAN<input name="vlan" type="number" min="2" max="4094" required></label>
+          <label>Password<input name="chiave" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="lascia vuoto per non cambiarla"></label>
+          <label class="riga"><input type="checkbox" name="isola" checked> Isola i dispositivi tra loro</label>
+          <div class="celle-btn"><button class="btn grigio" type="reset">Annulla</button><button class="btn" type="submit">Salva la rete</button></div>
+          <p class="muted nota">L'access point fa solo da ponte sulla VLAN: VLAN, DHCP e firewall vanno creati sul router, e le porte degli switch taggate. Poi spunta gli access point qui sopra.</p>
+          <p class="msg" id="m-reti"></p>
+        </form></div>
       <h3>Access point</h3>
       <div id="aps" class="cards"></div>
       <div id="scansione"></div>

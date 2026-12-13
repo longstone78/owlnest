@@ -8,7 +8,8 @@ It creates or updates:
   - template "owlnest Wi-Fi" (main network on radio0 = 2.4 GHz and radio1 = 5 GHz, 802.11r/k/v)
   - template "owlnest Guest" (isolated guest network 192.168.60.0/24 with NAT on each AP)
   - device group "owlnest Wi-Fi" with the Wi-Fi template; SSID and passwords live in its context
-  - permission groups "Read only (owlnest)" (all view_*) and "Wi-Fi (owlnest)" (change_device, change_devicegroup)
+  - permission groups "Read only (owlnest)" (all view_*) and "Wi-Fi (owlnest)" (change_device, change_devicegroup,
+    add/change/delete_template: the networks matrix creates one template per network)
   - user "owlnest" (staff, admin of the organisation, in both groups) and its API token, printed at the end
 
 Environment: OWLNEST_ORG (organisation slug, default "default"), OWLNEST_OW_GROUP, OWLNEST_OW_GUEST_TEMPLATE,
@@ -249,7 +250,8 @@ print(("created" if created else "updated"), "device group", GROUP)
 lettura, _ = Group.objects.get_or_create(name="Read only (owlnest)")
 lettura.permissions.set(Permission.objects.filter(codename__startswith="view_"))
 scrittura, _ = Group.objects.get_or_create(name="Wi-Fi (owlnest)")
-scrittura.permissions.set(Permission.objects.filter(codename__in=["change_device", "change_devicegroup"]))
+scrittura.permissions.set(Permission.objects.filter(codename__in=["change_device", "change_devicegroup",
+                                                        "add_template", "change_template", "delete_template"]))
 
 User = get_user_model()
 u, created = User.objects.get_or_create(username=USER, defaults={"email": "", "is_staff": True})

@@ -114,6 +114,11 @@ class UbusAP:
         v = (await self.call("uci", "get", {"config": "wireless", "type": "wifi-device"})).get("values") or {}
         return {nome: x.get("band", "") for nome, x in v.items()}
 
+    async def lan_semplice(self) -> bool:
+        """True se br-lan.<vlan> funziona: la LAN è br-lan, senza filtro VLAN sul ponte (sezioni bridge-vlan)."""
+        v = (await self.call("uci", "get", {"config": "network"})).get("values") or {}
+        return (v.get("lan") or {}).get("device") == "br-lan" and not any(x.get(".type") == "bridge-vlan" for x in v.values())
+
     async def riavvia(self) -> None:
         await self.call("system", "reboot")
 

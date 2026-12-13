@@ -22,6 +22,7 @@ English · [Italiano](README.it.md)
 | Home network | every device (DHCP, ARP, Wi‑Fi clients) with name, IP, AP, signal; rename; fixed IP; block Internet | OPNsense Dnsmasq + firewall alias |
 | Schedules and protection | time slots without Internet per device; AdGuard parental filter and blocked services (TikTok, games…) | firewall alias, AdGuard Home |
 | Wi‑Fi | one main network on every AP (802.11r/k/v), QR code, guest network isolated from the LAN | OpenWISP templates |
+| VLAN networks | extra Wi‑Fi networks, each on its own VLAN, assigned AP by AP from a matrix. The AP only bridges: VLAN, DHCP, firewall and switch tagging are up to you (tagged frames are also visible to the other `br-lan` ports) | one OpenWISP template per network |
 | Access points | live clients, move a client to another AP/band (802.11v), disconnect, channel scan, reboot, add a new AP with one command | ubus (rpcd) |
 | Port forwards | open/pause/close ports, only to devices with a fixed IP | OPNsense NAT |
 | VPN | add a phone or laptop to WireGuard with a QR code (private key never stored) | OPNsense WireGuard |

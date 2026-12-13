@@ -14,7 +14,7 @@ docker compose exec -T -e OWLNEST_ORG=default dashboard python manage.py shell <
 ```
 
 It creates (or updates) the templates **owlnest Wi‑Fi** and **owlnest Guest**, the device group **owlnest
-Wi‑Fi**, two permission groups and the API user `owlnest`, and prints `OPENWISP_TOKEN`. Run it again any time:
+Wi‑Fi**, two permission groups (the write one can also create templates, for the VLAN networks: whoever holds the token can push any configuration to your APs) and the API user `owlnest`, and prints `OPENWISP_TOKEN`. Run it again any time:
 it is idempotent and keeps your SSIDs and passwords.
 
 The Wi‑Fi template expects `radio0` = 2.4 GHz and `radio1` = 5 GHz. owlnest refuses to add an AP whose radios

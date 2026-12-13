@@ -29,6 +29,7 @@ from .servizi import (PROTOCOLLI, VPN, Inoltri, Sistema, qr_svg, valida_descrizi
 from . import certificati as cert
 from . import config
 from . import firmware as fw
+from . import reti
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
                         valida_orari, valida_servizi)
 from .sources import AdGuard, OPNsense, OpenWISP, UbusAP
@@ -724,6 +725,100 @@ async def api_wifi_imposta(request: Request):
     return {"ok": True}
 
 
+def _ap_openwisp() -> list[tuple[str, dict]]:
+    """(nome owlnest, dispositivo OpenWISP) degli AP di owlnest registrati in OpenWISP."""
+    out = []
+    for nome, a in stato["ap"].items():
+        d = next((x for x in stato["openwisp"] if _stesso_ap(x, nome, a)), None)
+        if d:
+            out.append((nome, d))
+    return out
+
+
+@app.get("/api/reti")
+async def api_reti(request: Request):
+    utente(request)
+    ow = _ow()
+    modelli = await reti.elenco(ow)
+    ap = [{"nome": n, "id": d["id"], "config": d.get("config"), "gruppo": d.get("gruppo"),
+           "reti": (await reti.templates_di(ow, d["id"]))[1] if d.get("config") else []} for n, d in _ap_openwisp()]
+    g = await ow.gruppo(GRUPPO_WIFI)
+    casa = [x["nome"] for x in ap if x["gruppo"] == g["id"]]
+    c = g.get("context") or {}
+    fisse = [{"ssid": c.get(K_ssid), "tipo": "casa", "ap": casa}]
+    if await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or []):
+        fisse.append({"ssid": c.get(K_ospiti_ssid), "tipo": "ospiti", "ap": casa})
+    return {"reti": [reti.leggi(t) for t in modelli], "ap": ap, "fisse": fisse}
+
+
+async def _salva_rete(request: Request, rid: str | None):
+    u = scrittura(request)
+    dati = await request.json()
+    ow = _ow()
+    g = await ow.gruppo(GRUPPO_WIFI)
+    org = g["organization"]
+    occupati = {(g.get("context") or {}).get(k) for k in (K_ssid, K_ospiti_ssid)}
+    dettagli = {"ssid": dati.get("ssid"), "vlan": dati.get("vlan"), "password_cambiata": bool(dati.get("chiave"))}
+
+    async def fn():
+        if str(dati.get("ssid", "")).strip() in occupati:
+            raise ErroreAzione("Questo nome è già usato dalla rete di casa o dagli ospiti")
+        return {"id": await reti.salva(ow, dati, org, rid)}
+
+    return await esegui(request, u, "rete Wi‑Fi su VLAN", str(dati.get("ssid")), dettagli, fn)
+
+
+@app.post("/api/reti")
+async def api_reti_crea(request: Request):
+    return await _salva_rete(request, None)
+
+
+@app.post("/api/reti/{rid}")
+async def api_reti_modifica(rid: str, request: Request):
+    return await _salva_rete(request, rid)
+
+
+@app.post("/api/reti/{rid}/elimina")
+async def api_reti_elimina(rid: str, request: Request):
+    u = scrittura(request)
+    ow = _ow()
+
+    async def fn():
+        await reti.elimina(ow, rid, [d["id"] for d in stato["openwisp"] if d.get("config")])
+        return {}
+
+    await esegui(request, u, "elimina rete Wi‑Fi", rid, {}, fn)
+    return {"ok": True}
+
+
+@app.post("/api/reti/{rid}/ap/{device_id}")
+async def api_reti_assegna(rid: str, device_id: str, request: Request):
+    u = scrittura(request)
+    acceso = bool((await request.json()).get("acceso"))
+    ow = _ow()
+    nome = next((n for n, d in _ap_openwisp() if d["id"] == device_id), None)
+    if not nome:
+        raise HTTPException(404, "access point sconosciuto")
+    rete = next((reti.leggi(t) for t in await reti.elenco(ow) if t["id"] == rid), None)
+    if not rete:
+        raise HTTPException(404, "Rete non trovata")
+
+    if acceso:
+        await _controlla_radio(nome)
+        ap: UbusAP | None = ctx["aps"].get(nome)
+        if ap and not await _ubus(ap.lan_semplice):
+            raise HTTPException(400, "Su questo AP la LAN non è un semplice br-lan: la VLAN non passerebbe")
+
+    async def fn():
+        await reti.assegna(ow, device_id, rid, acceso)
+        stato["openwisp"] = await ow.dispositivi()
+        return {}
+
+    await esegui(request, u, "aggiungi rete all'AP" if acceso else "togli rete dall'AP", nome,
+                 {"ssid": rete["ssid"], "vlan": rete["vlan"]}, fn)
+    return {"ok": True}
+
+
 @app.post("/api/wifi/cliente/{mac}/{azione}")
 async def api_wifi_cliente(mac: str, azione: str, request: Request):
     u = scrittura(request)
@@ -1076,6 +1171,13 @@ async def ap_registrato(t: str, request: Request):
     return Response(f"registrato come {nome}\n", media_type="text/plain")
 
 
+async def _controlla_radio(nome: str) -> None:
+    ap: UbusAP | None = ctx["aps"].get(nome)
+    radio = await _ubus(ap.radio_fisiche) if ap else {}
+    if radio.get("radio0") != "2g" or radio.get("radio1") != "5g":
+        raise HTTPException(400, f"Il template Wi‑Fi vuole radio0 = 2,4 GHz e radio1 = 5 GHz; questo AP ha {radio or 'nessuna radio'}")
+
+
 @app.post("/api/ap/{nome}/gruppo")
 async def api_ap_gruppo(nome: str, request: Request):
     u = scrittura(request)
@@ -1087,10 +1189,7 @@ async def api_ap_gruppo(nome: str, request: Request):
         raise HTTPException(400, "Questo access point non è (ancora) registrato in OpenWISP")
     g = await ow.gruppo(GRUPPO_WIFI)
     if dentro:
-        ap: UbusAP | None = ctx["aps"].get(nome)
-        radio = await _ubus(ap.radio_fisiche) if ap else {}
-        if radio.get("radio0") != "2g" or radio.get("radio1") != "5g":
-            raise HTTPException(400, f"Il template Wi‑Fi vuole radio0 = 2,4 GHz e radio1 = 5 GHz; questo AP ha {radio or 'nessuna radio'}")
+        await _controlla_radio(nome)
 
     async def fn():
         await ow.imposta_gruppo_dispositivo(d["id"], g["id"] if dentro else None)

@@ -1,0 +1,112 @@
+"""Reti Wi‑Fi aggiuntive su VLAN, assegnate AP per AP: una rete = un template OpenWISP "<ident> Rete: …".
+
+L'AP fa solo da ponte (br-lan.<vlan> → SSID): VLAN, DHCP e regole firewall si fanno sul router,
+le porte degli switch vanno taggate a mano. I valori (SSID, password) sono scritti nel template,
+non in variabili: OpenWISP unisce i default_values di tutti i template di un AP.
+"""
+from __future__ import annotations
+
+from . import config
+from .azioni import ErroreAzione
+from .wifi import valida_chiave, valida_ssid
+
+PREFISSO = f"{config.ident()} Rete: "
+
+
+def _base(vlan: int) -> str:
+    return f"{config.ident_var()[:8]}{vlan}"  # br-<base> non supera i 15 caratteri di Linux
+
+
+def valida_vlan(v) -> int:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = 0
+    if not 2 <= n <= 4094:
+        raise ErroreAzione("VLAN: un numero da 2 a 4094")
+    return n
+
+
+def costruisci(ssid: str, chiave: str, vlan: int, isola: bool) -> dict:
+    """Configurazione netjsonconfig di una rete: ponte senza IP su br-lan.<vlan> e SSID su entrambe le radio."""
+    net = _base(vlan)
+    radio = [{"name": f"{net}g{i}", "type": "wireless", "wireless": {
+        "mode": "access_point", "ssid": ssid, "radio": f"radio{i}", "network": [net], "isolate": bool(isola),
+        "encryption": {"protocol": "wpa2_personal", "cipher": "ccmp", "key": chiave},
+        "ieee80211r": True, "ft_psk_generate_local": True, "ft_over_ds": False,
+        "mobility_domain": f"{0x1000 + vlan:04x}"}} for i in (0, 1)]
+    return {"interfaces": [{"name": net, "type": "bridge", "network": net, "bridge_members": [f"br-lan.{vlan}"]}, *radio]}
+
+
+def leggi(t: dict) -> dict:
+    """Dal template OpenWISP ai dati della rete (senza la password)."""
+    ifs = (t.get("config") or {}).get("interfaces", [])
+    ponte = next(i for i in ifs if i.get("type") == "bridge")
+    w = next(i for i in ifs if i.get("type") == "wireless")["wireless"]
+    return {"id": t["id"], "ssid": w["ssid"], "vlan": int(ponte["bridge_members"][0].rsplit(".", 1)[1]),
+            "isola": bool(w.get("isolate"))}
+
+
+def chiave_di(t: dict) -> str:
+    return next(i for i in t["config"]["interfaces"] if i.get("type") == "wireless")["wireless"]["encryption"]["key"]
+
+
+async def elenco(ow) -> list[dict]:
+    return [t for t in await ow._tutti("controller/template/") if t.get("name", "").startswith(PREFISSO)]
+
+
+async def salva(ow, dati: dict, organizzazione: str, rid: str | None) -> str:
+    esistenti = await elenco(ow)
+    vecchio = next((t for t in esistenti if t["id"] == rid), None)
+    if rid and not vecchio:
+        raise ErroreAzione("Rete non trovata")
+    ssid = valida_ssid(dati.get("ssid", ""))
+    vlan = valida_vlan(dati.get("vlan"))
+    if not vecchio and not dati.get("chiave"):
+        raise ErroreAzione("Serve una password Wi‑Fi")
+    chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else chiave_di(vecchio)
+    for t in esistenti:
+        r = leggi(t)
+        if t["id"] != rid and (r["vlan"] == vlan or r["ssid"] == ssid):
+            raise ErroreAzione(f"C'è già una rete con questo nome o VLAN: {r['ssid']} (VLAN {r['vlan']})")
+    corpo = {"name": f"{PREFISSO}{ssid}", "organization": organizzazione, "type": "generic",
+             "backend": "netjsonconfig.OpenWrt", "default": False, "required": False,
+             "config": costruisci(ssid, chiave, vlan, dati.get("isola")), "default_values": {}}
+    r = await (ow.c.put(f"controller/template/{rid}/", json=corpo) if rid else ow.c.post("controller/template/", json=corpo))
+    if r.status_code >= 400:
+        raise ErroreAzione(f"OpenWISP ha rifiutato la rete: {r.text.replace(chiave, '***')[:200]}")
+    return r.json()["id"]
+
+
+async def templates_di(ow, device_id: str) -> tuple[dict, list[str]]:
+    r = await ow.c.get(f"controller/device/{device_id}/")
+    r.raise_for_status()
+    c = r.json().get("config")
+    if not c:
+        raise ErroreAzione("Questo access point non ha una configurazione in OpenWISP")
+    return c, list(c.get("templates") or [])
+
+
+async def assegna(ow, device_id: str, template_id: str, acceso: bool) -> None:
+    """Aggiunge o toglie UN template dall'AP, lasciando tutti gli altri (compresi quelli del gruppo)."""
+    c, attuali = await templates_di(ow, device_id)
+    voluti = [x for x in attuali if x != template_id] + ([template_id] if acceso else [])
+    if voluti == attuali:
+        return
+    r = await ow.c.patch(f"controller/device/{device_id}/", json={"config": {
+        "backend": c["backend"], "templates": voluti, "context": c.get("context") or {}, "config": c.get("config") or {}}})
+    if r.status_code >= 400:
+        # senza r.text: può contenere le password dei template
+        raise ErroreAzione(f"OpenWISP ha rifiutato la modifica (errore {r.status_code})")
+    if sorted(r.json()["config"]["templates"]) != sorted(voluti):
+        raise ErroreAzione("OpenWISP ha cambiato i template dell'access point: controllali subito")
+
+
+async def elimina(ow, template_id: str, device_ids: list[str]) -> None:
+    if template_id not in [t["id"] for t in await elenco(ow)]:
+        raise ErroreAzione("Rete non trovata")
+    for d in device_ids:
+        if template_id in (await templates_di(ow, d))[1]:
+            raise ErroreAzione("Prima togli la rete da tutti gli access point")
+    r = await ow.c.delete(f"controller/template/{template_id}/")
+    r.raise_for_status()
