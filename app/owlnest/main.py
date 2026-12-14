@@ -682,7 +682,18 @@ async def api_vpn_azione(uuid: str, azione: str, request: Request):
     u = scrittura(request)
     vpn: VPN = ctx["vpn"]
     scr: Scrittura = ctx["scr"]
-    if azione == "elimina":
+    risultato: dict = {}
+    if azione == "nuovo-file":  # crea una credenziale nuova: serve il codice 2FA, come alla creazione
+        dati = await request.json()
+        conferma_codice(request, dati)
+        lan = rete_lan()
+
+        async def fn_mod():
+            risultato.update(await vpn.rigenera(uuid, bool(dati.get("tutto_traffico")), lan))
+            return {k: v for k, v in risultato.items() if not k.startswith("_")}
+
+        nome = "nuovo file VPN"
+    elif azione == "elimina":
         fn_mod, nome = (lambda: vpn.elimina(uuid)), "elimina dispositivo VPN"
     elif azione == "attivo":
         attivo = bool((await request.json()).get("attivo"))
@@ -696,6 +707,9 @@ async def api_vpn_azione(uuid: str, azione: str, request: Request):
         return await scr.in_sicurezza(f"{nome} {c.get('name')}", fn_mod)
 
     await esegui(request, u, nome, c.get("name") or uuid, {"indirizzo": c.get("tunneladdress")}, fn)
+    if azione == "nuovo-file":
+        conf = risultato["_conf"]
+        return {"ok": True, "nome": risultato["nome"], "conf": conf, "qr": qr_svg(conf)}
     return {"ok": True}
 
 

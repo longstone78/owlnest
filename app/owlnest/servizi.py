@@ -210,21 +210,47 @@ class VPN:
             raise ErroreAzione(f"Esiste già un dispositivo VPN chiamato {nome}")
         endpoint = await self.endpoint(srv, clienti)
         host, _, porta = endpoint.rpartition(":")
-        chiavi = await self.scr.opn.get("wireguard/server/key_pair")
-        psk = (await self.scr.opn.get("wireguard/client/psk")).get("psk")
-        if not (chiavi.get("pubkey") and chiavi.get("privkey") and psk):
-            raise ErroreAzione("OPNsense non ha generato le chiavi")
+        chiavi, psk = await self._chiavi()
         indirizzo = prossimo_ip_vpn(srv["rete"], [c.get("tunneladdress", "") for c in clienti] + [srv["rete"]])
         r = await self.scr.post("wireguard/client/add_client", {"client": {
             "enabled": "1", "name": nome, "pubkey": chiavi["pubkey"], "psk": psk, "tunneladdress": indirizzo,
             "serveraddress": host, "serverport": porta, "servers": srv["uuid"], "keepalive": ""}})
         await self.scr.post("wireguard/service/reconfigure")
+        return {"uuid": r.get("uuid"), "indirizzo": indirizzo, "endpoint": endpoint,
+                "_conf": self._conf(srv, chiavi["privkey"], psk, indirizzo, endpoint, tutto_traffico, rete_lan)}
+
+    async def rigenera(self, uuid: str, tutto_traffico: bool, rete_lan: str) -> dict:
+        """Chiavi nuove per un dispositivo già creato: il file di prima smette di funzionare."""
+        c = await self.cliente(uuid)
+        srv = await self.server()
+        if srv["uuid"] not in (c.get("servers") or ""):
+            raise ErroreAzione("Questo dispositivo non è di questo server VPN")
+        endpoint = await self.endpoint(srv, await self.scr.opn.rows("wireguard/client/search_client"))
+        chiavi, psk = await self._chiavi()
+        # si rimandano tutti i campi: senza "servers" OPNsense staccherebbe il peer dal server
+        fissi = {k: c.get(k) or "" for k in ("enabled", "name", "tunneladdress", "serveraddress", "serverport", "servers", "keepalive")}
+        await self.scr.post(f"wireguard/client/set_client/{uuid}", {"client": {**fissi, "pubkey": chiavi["pubkey"], "psk": psk}})
+        dopo = await self.cliente(uuid)
+        if dopo.get("pubkey") != chiavi["pubkey"] or any((dopo.get(k) or "") != v for k, v in fissi.items()):
+            raise ErroreAzione("OPNsense non ha salvato il dispositivo come previsto")
+        await self.scr.post("wireguard/service/reconfigure")
+        return {"nome": c.get("name"), "indirizzo": c.get("tunneladdress"),
+                "_conf": self._conf(srv, chiavi["privkey"], psk, c.get("tunneladdress"), endpoint, tutto_traffico, rete_lan)}
+
+    async def _chiavi(self) -> tuple[dict, str]:
+        chiavi = await self.scr.opn.get("wireguard/server/key_pair")
+        psk = (await self.scr.opn.get("wireguard/client/psk")).get("psk")
+        if not (chiavi.get("pubkey") and chiavi.get("privkey") and psk):
+            raise ErroreAzione("OPNsense non ha generato le chiavi")
+        return chiavi, psk
+
+    @staticmethod
+    def _conf(srv: dict, privkey: str, psk: str, indirizzo: str, endpoint: str, tutto_traffico: bool, rete_lan: str) -> str:
+        """Solo verso il browser, mai nel registro."""
         allowed = "0.0.0.0/0" if tutto_traffico else ", ".join(
             [str(ipaddress.ip_network(rete_lan, strict=False)), str(ipaddress.ip_network(srv["rete"], strict=False))])
-        conf = conf_wireguard(privkey=chiavi["privkey"], indirizzo=indirizzo, dns=srv["dns"],
+        return conf_wireguard(privkey=privkey, indirizzo=indirizzo, dns=srv["dns"],
                               server_pubkey=srv["pubkey"], psk=psk, endpoint=endpoint, allowed_ips=allowed)
-        return {"uuid": r.get("uuid"), "indirizzo": indirizzo, "endpoint": endpoint,
-                "_conf": conf}  # _conf: solo verso il browser, mai nel registro
 
     async def cliente(self, uuid: str) -> dict:
         if not re.fullmatch(r"[0-9a-f-]{36}", uuid or ""):

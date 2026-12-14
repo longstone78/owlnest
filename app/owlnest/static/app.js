@@ -387,6 +387,7 @@ async function disegnaVPN() {
     <td class="hide-s">${byte(d.rx)} / ${byte(d.tx)}</td>
     <td><div class="celle-btn">
       <button class="btn piccolo grigio" data-vpn="${esc(d.uuid)}" data-op="attivo" data-val="${d.attivo ? 0 : 1}">${d.attivo ? "Sospendi" : "Riattiva"}</button>
+      <button class="btn piccolo grigio" type="button" data-vpn-file="${esc(d.uuid)}" data-nome="${esc(d.nome)}">Nuovo file</button>
       <button class="btn piccolo rosso" data-vpn="${esc(d.uuid)}" data-op="elimina" data-nome="${esc(d.nome)}">Elimina</button></div></td></tr>`).join("")
     || `<tr><td colspan="6" class="muted">Nessun dispositivo VPN.</td></tr>`;
 }
@@ -398,6 +399,41 @@ function scaricaTesto(nome, testo, tipo = "text/plain") {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+function mostraConf(r) {
+  const q = $("#vpn-qr");
+  q.innerHTML = `<p class="avviso">Inquadra il QR con l'app WireGuard ora: la chiave privata non viene salvata e non si può rivedere. Se chiudi la pagina, usa «Nuovo file».</p>
+    <img class="qr" alt="QR della configurazione WireGuard" src="data:image/svg+xml;base64,${btoa(r.qr)}">
+    <button class="btn grigio" type="button" id="b-conf">Scarica file ${esc(r.nome)}.conf</button>
+    <button class="btn" type="button" id="b-fatto">Fatto, nascondi</button>`;
+  q.hidden = false;
+  $("#b-conf").onclick = () => scaricaTesto(`${r.nome}.conf`, r.conf);
+  $("#b-fatto").onclick = () => { q.innerHTML = ""; q.hidden = true; };
+  q.scrollIntoView({ block: "nearest" });
+}
+
+let vpnDaRifare = null;
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-vpn-file]");
+  if (!b) return;
+  vpnDaRifare = b.dataset.vpnFile;
+  $("#f-vpn-nuovo").reset(); $("#vpn-nuovo").hidden = false; msg("#m-vpn-nuovo", "");
+  $("#vpn-nuovo-titolo").textContent = `Nuovo file per ${b.dataset.nome}`;
+  $("#f-vpn-nuovo").elements.codice.focus();
+});
+$("#f-vpn-nuovo").onreset = () => { $("#vpn-nuovo").hidden = true; };
+$("#f-vpn-nuovo").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target), b = ev.target.querySelector("button");
+  b.disabled = true; msg("#m-vpn-nuovo", "Creo le chiavi nuove su OPNsense…"); $("#vpn-qr").hidden = true;
+  try {
+    const r = await api(`/api/vpn/${encodeURIComponent(vpnDaRifare)}/nuovo-file`, { method: "POST",
+      body: JSON.stringify({ tutto_traffico: f.get("tutto_traffico") === "on", codice: f.get("codice") }) });
+    ev.target.reset();
+    msg("#m-vpn", `Nuovo file per ${r.nome} pronto.`, "ok"); mostraConf(r); disegnaVPN();
+  } catch (e) { msg("#m-vpn-nuovo", e.message, "err"); }
+  b.disabled = false;
+};
+
 $("#f-vpn").onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target), b = ev.target.querySelector("button");
@@ -406,14 +442,7 @@ $("#f-vpn").onsubmit = async (ev) => {
     const r = await api("/api/vpn", { method: "POST", body: JSON.stringify({ nome: f.get("nome"),
       tutto_traffico: f.get("tutto_traffico") === "on", codice: f.get("codice") }) });
     msg("#m-vpn", `Creato ${r.nome} (${r.indirizzo}).`, "ok"); ev.target.reset();
-    const q = $("#vpn-qr");
-    q.innerHTML = `<p class="avviso">Inquadra il QR con l'app WireGuard ora: la chiave privata non viene salvata e non si può rivedere. Se chiudi la pagina, elimina il dispositivo e ricrealo.</p>
-      <img class="qr" alt="QR della configurazione WireGuard" src="data:image/svg+xml;base64,${btoa(r.qr)}">
-      <button class="btn grigio" type="button" id="b-conf">Scarica file ${esc(r.nome)}.conf</button>
-      <button class="btn" type="button" id="b-fatto">Fatto, nascondi</button>`;
-    q.hidden = false;
-    $("#b-conf").onclick = () => scaricaTesto(`${r.nome}.conf`, r.conf);
-    $("#b-fatto").onclick = () => { q.innerHTML = ""; q.hidden = true; };
+    mostraConf(r);
     disegnaVPN();
   } catch (e) { msg("#m-vpn", e.message, "err"); }
   b.disabled = false;

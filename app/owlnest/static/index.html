@@ -181,12 +181,22 @@
       <p class="muted">WireGuard su OPNsense: da telefono o portatile entri nella rete di casa come se fossi qui.</p>
       <div class="cards" id="vpn-server"></div>
       <table class="tab"><thead><tr><th></th><th>Dispositivo</th><th class="hide-s">Indirizzo VPN</th><th>Ultimo collegamento</th><th class="hide-s">Traffico ↓/↑</th><th></th></tr></thead><tbody id="vpn-disp"></tbody></table>
+      <div class="card stretta" id="vpn-nuovo" hidden><h4 id="vpn-nuovo-titolo"></h4>
+        <p class="avviso">Vengono create chiavi nuove: il file e il QR di prima smettono di funzionare.</p>
+        <form id="f-vpn-nuovo">
+          <label class="riga"><input type="checkbox" name="tutto_traffico"> Fai passare tutto il traffico da casa (anche la navigazione)</label>
+          <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+          <button class="btn" type="submit">Crea il nuovo file</button>
+          <button class="btn grigio" type="reset">Annulla</button>
+          <p class="msg" id="m-vpn-nuovo" role="status"></p>
+        </form></div>
       <div class="card stretta"><h4>Aggiungi un dispositivo</h4>
         <form id="f-vpn">
           <label>Nome<input name="nome" required maxlength="32" placeholder="es. telefono-mario"></label>
           <label class="riga"><input type="checkbox" name="tutto_traffico"> Fai passare tutto il traffico da casa (anche la navigazione)</label>
           <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
-          <button class="btn" type="submit">Crea e mostra QR</button>
+          <p class="muted nota">Dopo la creazione compaiono il QR per il telefono e il file .conf da scaricare per il PC.</p>
+          <button class="btn" type="submit">Crea il dispositivo</button>
           <p class="msg" id="m-vpn"></p>
         </form>
         <div id="vpn-qr" hidden></div></div>

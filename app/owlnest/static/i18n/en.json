@@ -601,5 +601,16 @@
  "Segnale sul rumore": "Signal to noise",
  "Collegato da": "Connected for",
  "{} MHz": "{} MHz",
- "{} dB": "{} dB"
+ "{} dB": "{} dB",
+ "Dopo la creazione compaiono il QR per il telefono e il file .conf da scaricare per il PC.": "After creation you get the QR code for the phone and the .conf file to download for the PC.",
+ "Crea il dispositivo": "Create device",
+ "Nuovo file": "New file",
+ "Nuovo file per {}": "New file for {}",
+ "Crea il nuovo file": "Create the new file",
+ "Vengono create chiavi nuove: il file e il QR di prima smettono di funzionare.": "New keys are created: the previous file and QR code stop working.",
+ "Creo le chiavi nuove su OPNsense…": "Creating the new keys on OPNsense…",
+ "Nuovo file per {} pronto.": "New file for {} is ready.",
+ "Inquadra il QR con l'app WireGuard ora: la chiave privata non viene salvata e non si può rivedere. Se chiudi la pagina, usa «Nuovo file».": "Scan the QR code with the WireGuard app now: the private key is not saved and cannot be shown again. If you close the page, use “New file”.",
+ "Questo dispositivo non è di questo server VPN": "This device does not belong to this VPN server",
+ "OPNsense non ha salvato il dispositivo come previsto": "OPNsense did not save the device as expected"
 }
