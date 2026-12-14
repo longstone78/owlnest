@@ -31,6 +31,7 @@ from . import config
 from . import firmware as fw
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
+from .dhcp import DHCP
 from .diagnosi import diagnosi
 from .vlan import VLAN
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
@@ -131,6 +132,7 @@ async def lifespan(app: FastAPI):
     ctx["sistema"] = Sistema(ctx["scr"])
     ctx["trust"] = cert.Trust(ctx["scr"])
     ctx["vlan"] = VLAN(ctx["scr"])
+    ctx["dhcp"] = DHCP(ctx["scr"])
     ctx["ow"] = ow
     ctx["adguard"] = AdGuard(e["ADGUARD_URL"], e["ADGUARD_USER"], e["ADGUARD_PASSWORD"]) if e.get("ADGUARD_PASSWORD") else None
     ctx["aps"] = {}
@@ -232,6 +234,34 @@ def scrittura(request: Request) -> str:
     return u
 
 
+FIDATO_GIORNI = 30
+
+
+def impronta_fidato(token: str) -> str:
+    # legata a password e segreto 2FA: cambiando uno dei due decadono tutti i browser ricordati
+    return hashlib.sha256("|".join((token, os.environ.get("OWLNEST_ADMIN_HASH", ""),
+                                    os.environ.get("OWLNEST_TOTP_SECRET", ""))).encode()).hexdigest()
+
+
+def browser_fidato(request: Request) -> str | None:
+    token = request.cookies.get("owlnest_fidato")
+    return ctx["reg"].fidato(impronta_fidato(token)) if token else None
+
+
+@app.get("/api/fidato")
+async def api_fidato(request: Request):
+    return {"fidato": browser_fidato(request) is not None}
+
+
+@app.post("/api/fidati/dimentica")
+async def api_fidati_dimentica(request: Request, response: Response):
+    u = scrittura(request)
+    ctx["reg"].dimentica_fidati()
+    response.delete_cookie("owlnest_fidato")
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="browser ricordati dimenticati", oggetto="", dettagli={}, esito="ok")
+    return {"ok": True}
+
+
 @app.post("/api/login")
 async def login(request: Request, response: Response):
     ip = ip_client(request)
@@ -242,9 +272,10 @@ async def login(request: Request, response: Response):
     dati = await request.json()
     segreto = os.environ.get("OWLNEST_TOTP_SECRET", "")
     cod = str(dati.get("codice", "")).strip()
+    fidato = dati.get("utente") is not None and browser_fidato(request) == dati.get("utente")
     ok = (dati.get("utente") == os.environ.get("OWLNEST_ADMIN_USER", "admin")
           and verifica_password(dati.get("password", ""))
-          and bool(segreto) and totp.verifica(segreto, cod) and cod not in codici_usati)
+          and (fidato or (bool(segreto) and totp.verifica(segreto, cod) and cod not in codici_usati)))
     if not ok:
         tentativi[ip] = recenti + [adesso]
         await asyncio.sleep(1)
@@ -253,7 +284,13 @@ async def login(request: Request, response: Response):
     for c, ts in list(codici_usati.items()):
         if adesso - ts > 120:
             codici_usati.pop(c)
-    codici_usati[cod] = adesso
+    if not fidato:
+        codici_usati[cod] = adesso
+        if dati.get("ricorda"):  # solo dopo un codice vero: la scadenza non si rinnova da sola
+            fid = secrets.token_urlsafe(32)
+            ctx["reg"].fida(impronta_fidato(fid), dati["utente"], adesso + FIDATO_GIORNI * 86400)
+            response.set_cookie("owlnest_fidato", fid, httponly=True, secure=True, samesite="strict",
+                                max_age=FIDATO_GIORNI * 86400)
     t = secrets.token_urlsafe(32)
     sessioni[t] = (dati["utente"], adesso + SESSIONE_ORE * 3600)
     response.set_cookie("owlnest", t, httponly=True, secure=True, samesite="strict", max_age=SESSIONE_ORE * 3600)
@@ -546,7 +583,8 @@ async def api_diagnosi(request: Request):
 async def api_vlan(request: Request):
     utente(request)
     try:
-        return {"vlan": await ctx["vlan"].elenco()}
+        note = ctx["reg"].note_vlan()
+        return {"vlan": [{**v, "nota": note.get(v["tag"], "")} for v in await ctx["vlan"].elenco()]}
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 403:
             raise HTTPException(400, "Per gestire le VLAN l'utente API di OPNsense deve avere i privilegi VLAN e Assign network ports") from e
@@ -570,6 +608,17 @@ async def api_vlan_nuova(request: Request):
     return {"ok": True, "tag": r["tag"], "indirizzo": r["indirizzo"]}
 
 
+@app.post("/api/vlan/{tag}/nota")
+async def api_vlan_nota(tag: int, request: Request):
+    u = scrittura(request)
+    nota = str((await request.json()).get("nota", "")).strip()
+    if not 2 <= tag <= 4094 or len(nota) > 60 or not nota.isprintable():
+        raise HTTPException(400, "Il commento è di al massimo 60 caratteri")
+    ctx["reg"].imposta_nota_vlan(tag, nota)
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="commento VLAN", oggetto=str(tag), dettagli={"nota": nota}, esito="ok")
+    return {"ok": True}
+
+
 @app.post("/api/vlan/{tag}/elimina")
 async def api_vlan_elimina(tag: int, request: Request):
     u = scrittura(request)
@@ -581,7 +630,31 @@ async def api_vlan_elimina(tag: int, request: Request):
         return await ctx["scr"].in_sicurezza(f"rimozione VLAN {tag}", lambda: ctx["vlan"].elimina(tag))
 
     await esegui(request, u, "elimina VLAN", str(tag), {}, fn)
+    ctx["reg"].imposta_nota_vlan(tag, "")
     return {"ok": True}
+
+
+@app.get("/api/dhcp")
+async def api_dhcp(request: Request):
+    utente(request)
+    try:
+        return {"range": await ctx["dhcp"].elenco()}
+    except httpx.HTTPError as e:
+        raise HTTPException(502, "OPNsense non ha dato l'elenco dei range DHCP") from e
+
+
+@app.post("/api/dhcp/{uuid}")
+async def api_dhcp_salva(uuid: str, request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    conferma_codice(request, dati)
+    nuovo = {k: str(dati.get(k, "")).strip() for k in ("inizio", "fine", "durata")}
+
+    async def fn():
+        return await ctx["scr"].in_sicurezza("range DHCP", lambda: ctx["dhcp"].salva(uuid, **nuovo))
+
+    r = await esegui(request, u, "range DHCP", uuid, nuovo, fn)
+    return {"ok": True, "interfaccia": r["interfaccia"]}
 
 
 @app.get("/api/eventi")
@@ -895,7 +968,7 @@ async def api_reti(request: Request):
     fisse = [{"ssid": c.get(K_ssid), "tipo": "casa", "ap": casa}]
     attiva = await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or [])
     fisse.append({"ssid": c.get(K_ospiti_ssid), "tipo": "ospiti", "ap": casa if attiva else [], "attiva": attiva})
-    return {"reti": [reti.leggi(t) for t in modelli], "ap": ap, "fisse": fisse}
+    return {"reti": [reti.leggi(t) for t in modelli], "ap": ap, "fisse": fisse, "note": ctx["reg"].note_vlan()}
 
 
 async def _salva_rete(request: Request, rid: str | None):
@@ -1516,4 +1589,11 @@ async def index():
     return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
+class Statici(StaticFiles):
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        r.headers["Cache-Control"] = "no-cache"  # il browser ricontrolla (ETag): dopo un aggiornamento niente JS vecchio
+        return r
+
+
+app.mount("/static", Statici(directory=BASE / "static"), name="static")

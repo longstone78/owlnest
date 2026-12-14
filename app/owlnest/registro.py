@@ -34,6 +34,10 @@ class Registro:
               mac TEXT PRIMARY KEY, nome TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ap_nomi (
               nome TEXT PRIMARY KEY, etichetta TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS vlan_note (
+              tag INTEGER PRIMARY KEY, nota TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS fidati (
+              impronta TEXT PRIMARY KEY, utente TEXT NOT NULL, scade REAL NOT NULL);
         """)
         if "modello" not in [r[1] for r in self.db.execute("PRAGMA table_info(profili)")]:
             self.db.execute("ALTER TABLE profili ADD COLUMN modello INTEGER")
@@ -68,6 +72,31 @@ class Registro:
 
     def imposta_nome(self, mac: str, nome: str) -> None:
         self.db.execute("INSERT OR REPLACE INTO nomi (mac, nome) VALUES (?,?)", (mac, nome))
+        self.db.commit()
+
+    # --- commenti alle VLAN: restano qui, OPNsense non c'entra ---
+    def note_vlan(self) -> dict[int, str]:
+        return dict(self.db.execute("SELECT tag, nota FROM vlan_note"))
+
+    def imposta_nota_vlan(self, tag: int, nota: str) -> None:
+        if nota:
+            self.db.execute("INSERT OR REPLACE INTO vlan_note (tag, nota) VALUES (?,?)", (tag, nota))
+        else:
+            self.db.execute("DELETE FROM vlan_note WHERE tag = ?", (tag,))
+        self.db.commit()
+
+    # --- browser ricordati: all'accesso non chiedono il codice 2FA ---
+    def fida(self, impronta: str, utente: str, scade: float) -> None:
+        self.db.execute("DELETE FROM fidati WHERE scade < ?", (time.time(),))
+        self.db.execute("INSERT OR REPLACE INTO fidati (impronta, utente, scade) VALUES (?,?,?)", (impronta, utente, scade))
+        self.db.commit()
+
+    def fidato(self, impronta: str) -> str | None:
+        r = self.db.execute("SELECT utente FROM fidati WHERE impronta = ? AND scade > ?", (impronta, time.time())).fetchone()
+        return r[0] if r else None
+
+    def dimentica_fidati(self) -> None:
+        self.db.execute("DELETE FROM fidati")
         self.db.commit()
 
     # --- profili di accesso (fase 4) ---

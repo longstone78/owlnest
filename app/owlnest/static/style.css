@@ -22,6 +22,7 @@ button { font: inherit; cursor: pointer; }
 .login-box p { margin: 0; }
 .login-box label { display: grid; gap: 4px; font-size: .9rem; color: var(--muted); }
 input { font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+.login-box label.check { display: flex; gap: 8px; align-items: flex-start; }
 .login-box button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 10px; font-weight: 600; }
 
 .app { display: grid; grid-template-columns: 220px 1fr; grid-template-rows: 52px 1fr; min-height: 100vh; }

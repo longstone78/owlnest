@@ -74,6 +74,7 @@ def test_api_reti_e_assegnazione(monkeypatch):
 
     monkeypatch.setattr(main, "utente", lambda r: "u")
     monkeypatch.setitem(main.ctx, "ow", OW())
+    monkeypatch.setitem(main.ctx, "reg", type("R", (), {"note_vlan": lambda self: {}})())
     monkeypatch.setitem(main.stato, "ap", {"ap1": {}})
     monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
     monkeypatch.setattr(reti, "elenco", elenco)

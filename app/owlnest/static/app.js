@@ -55,7 +55,7 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-function mostraLogin() { clearInterval(timer); timer = null; $("#app").hidden = true; $("#login").hidden = false; }
+function mostraLogin() { clearInterval(timer); timer = null; $("#app").hidden = true; $("#login").hidden = false; chiediFidato(); }
 
 async function aggiorna() {
   try {
@@ -301,6 +301,8 @@ function pagina() {
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
+  if (p === "dhcp") disegnaDHCP();
+  if (p === "vlan") disegnaVLAN();
   if (p === "eventi") disegnaEventi();
   if (p === "diagnosi") disegnaDiagnosi();
   if (p === "panoramica") { disegnaTraffico(); leggiConnessioni(); disegnaVolume(); }
@@ -319,10 +321,10 @@ $("#login-form").onsubmit = async (ev) => {
   $("#login-err").textContent = "";
   try {
     await api("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ utente: f.get("utente"), password: f.get("password"), codice: f.get("codice") }) });
+      body: JSON.stringify({ utente: f.get("utente"), password: f.get("password"), codice: f.get("codice"), ricorda: f.get("ricorda") === "on" }) });
     ev.target.password.value = ""; ev.target.codice.value = "";
     avvia();
-  } catch (e) { $("#login-err").textContent = e.message === "401" ? "Utente, password o codice errati" : e.message; }
+  } catch (e) { chiediFidato(); $("#login-err").textContent = e.message === "401" ? "Utente, password o codice errati" : e.message; }
 };
 $("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }).catch(() => {}); mostraLogin(); };
 $("#menu-btn").onclick = () => $("#side").classList.toggle("open");
@@ -893,7 +895,7 @@ async function disegnaReti() {
   const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>
     ${reti.ap.map((a) => `<td><input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" ${f.tipo === "casa" ? `data-casa="${esc(a.nome)}"` : "disabled"} ${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}
     <td><button class="btn piccolo grigio" data-rete-mod="${f.tipo}">Modifica</button></td></tr>`).join("");
-  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan}</td>
+  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
     ${reti.ap.map((a) => `<td><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${a.reti.includes(r.id) ? "checked" : ""} ${a.config ? "" : "disabled"}></td>`).join("")}
     <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
   $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
@@ -1019,11 +1021,11 @@ $("#b-diagnosi").onclick = disegnaDiagnosi;
 // VLAN su OPNsense: si tolgono solo quelle create da owlnest; crearne o toglierne chiede il codice 2FA
 async function disegnaVLAN() {
   let v;
-  try { v = (await api("/api/vlan")).vlan; } catch (e) { $("#vlan-righe").innerHTML = `<tr><td colspan="4" class="err">${esc(e.message)}</td></tr>`; return; }
-  $("#vlan-note").innerHTML = v.map((x) => `<option value="${esc(x.tag)}">${esc(x.nome)}</option>`).join("");
-  $("#vlan-righe").innerHTML = v.map((x) => `<tr><td>${esc(x.tag)}</td><td>${esc(x.nome || "—")}</td><td class="mono hide-s">${esc(x.indirizzo || "—")}</td>
+  try { v = (await api("/api/vlan")).vlan; } catch (e) { $("#vlan-righe").innerHTML = `<tr><td colspan="5" class="err">${esc(e.message)}</td></tr>`; return; }
+  $("#vlan-note").innerHTML = v.map((x) => `<option value="${esc(x.tag)}">${esc(x.nota || x.nome)}</option>`).join("");
+  $("#vlan-righe").innerHTML = v.map((x) => `<tr><td>${esc(x.tag)}</td><td>${esc(x.nome || "—")}</td><td><input data-nota="${esc(x.tag)}" maxlength="60" value="${esc(x.nota)}" aria-label="${esc(`Commento VLAN ${x.tag}`)}"></td><td class="mono hide-s">${esc(x.indirizzo || "—")}</td>
     <td>${x.mia ? `<button class="btn piccolo rosso" type="button" data-vlan="${esc(x.tag)}">Elimina</button>` : `<span class="muted">da OPNsense</span>`}</td></tr>`).join("")
-    || `<tr><td colspan="4" class="muted">Nessuna VLAN.</td></tr>`;
+    || `<tr><td colspan="5" class="muted">Nessuna VLAN.</td></tr>`;
 }
 
 document.addEventListener("click", async (ev) => {
@@ -1048,4 +1050,66 @@ $("#f-vlan").onsubmit = async (ev) => {
     ev.target.reset(); msg("#m-vlan", `VLAN ${r.tag} creata (${r.indirizzo}).`, "ok"); disegnaVLAN();
   } catch (e) { msg("#m-vlan", e.message, "err"); }
   b.disabled = false;
+};
+
+// Range DHCP di OPNsense: la durata è in secondi nell'API, in ore qui
+let rangeDHCP = [];
+const numeroIP = (ip) => ip.split(".").reduce((n, x) => n * 256 + Number(x), 0);
+
+async function disegnaDHCP() {
+  try { rangeDHCP = (await api("/api/dhcp")).range; } catch (e) { msg("#m-dhcp", e.message, "err"); return; }
+  $("#dhcp-reti").innerHTML = rangeDHCP.map((r) => {
+    const righe = (v) => v.map((x) => `<tr><td class="mono">${esc(x.ip)}</td><td>${esc(x.nome || "—")}</td><td class="mono hide-s">${esc(x.mac)}</td></tr>`).join("");
+    const no = r.modificabile ? "" : "disabled";
+    return `<div class="card stretta"><h4>${esc(r.nome)} <span class="muted mono">${esc(r.indirizzo)}</span></h4>
+      <form data-dhcp="${esc(r.uuid)}">
+        <label>Primo indirizzo<input name="inizio" class="mono" required value="${esc(r.inizio)}" ${no}></label>
+        <label>Ultimo indirizzo<input name="fine" class="mono" required value="${esc(r.fine)}" ${no}></label>
+        <label>Durata in ore (vuota: 24)<input name="ore" type="number" min="0" step="any" value="${r.durata === "" ? "" : esc(Number(r.durata) / 3600)}" ${no}></label>
+        ${r.modificabile ? `<label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+        <button class="btn" type="submit">Salva il range</button>` : `<p class="muted">Si cambia da OPNsense.</p>`}
+      </form>
+      <details><summary>Indirizzi in uso: ${r.attivi.length}</summary><table class="tab"><tbody>${righe(r.attivi)}</tbody></table></details>
+      <details><summary>IP fissi: ${r.fissi.length}</summary><table class="tab"><tbody>${righe(r.fissi)}</tbody></table></details>
+    </div>`;
+  }).join("") || `<p class="muted">Nessun range DHCP.</p>`;
+}
+
+document.addEventListener("submit", async (ev) => {
+  const f = ev.target.closest("form[data-dhcp]");
+  if (!f) return;
+  ev.preventDefault();
+  const d = Object.fromEntries(new FormData(f)), r = rangeDHCP.find((x) => x.uuid === f.dataset.dhcp);
+  const da = numeroIP(d.inizio.trim()), a = numeroIP(d.fine.trim());
+  const fuori = r.attivi.filter((x) => !x.fisso && (numeroIP(x.ip) < da || numeroIP(x.ip) > a)).length;
+  if (fuori && !confirm(`Indirizzi in uso fuori dal nuovo range: ${fuori}. Quei dispositivi cambieranno IP al prossimo rinnovo. Salvo lo stesso?`)) return;
+  const durata = d.ore === "" ? "" : String(Math.round(Number(d.ore) * 3600));
+  const b = f.querySelector("button");
+  b.disabled = true; msg("#m-dhcp", "Salvo il range su OPNsense…");
+  try {
+    await api(`/api/dhcp/${encodeURIComponent(r.uuid)}`, { method: "POST", body: JSON.stringify({ inizio: d.inizio, fine: d.fine, durata, codice: d.codice }) });
+    msg("#m-dhcp", "Range salvato.", "ok"); disegnaDHCP();
+  } catch (e) { msg("#m-dhcp", e.message, "err"); b.disabled = false; }
+});
+
+document.addEventListener("change", async (ev) => {
+  const i = ev.target.closest("[data-nota]");
+  if (!i) return;
+  try {
+    await api(`/api/vlan/${encodeURIComponent(i.dataset.nota)}/nota`, { method: "POST", body: JSON.stringify({ nota: i.value }) });
+    msg("#m-vlan", "Commento salvato.", "ok");
+  } catch (e) { msg("#m-vlan", e.message, "err"); }
+});
+
+// Browser ricordato: il campo del codice sparisce, la password resta
+async function chiediFidato() {
+  const r = await fetch("/api/fidato").then((x) => x.json()).catch(() => ({}));
+  const f = $("#login-form").elements;
+  f.codice.required = !r.fidato;
+  f.codice.closest("label").hidden = f.ricorda.closest("label").hidden = !!r.fidato;
+}
+
+$("#b-dimentica").onclick = async () => {
+  try { await api("/api/fidati/dimentica", { method: "POST" }); msg("#m-dimentica", "Fatto: al prossimo accesso serve il codice.", "ok"); }
+  catch (e) { msg("#m-dimentica", e.message, "err"); }
 };

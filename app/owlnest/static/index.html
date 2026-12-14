@@ -15,6 +15,7 @@
     <label>Utente <input name="utente" autocomplete="username" value="admin" required></label>
     <label>Password <input name="password" type="password" autocomplete="current-password" required autofocus></label>
     <label>Codice dell'app di autenticazione <input name="codice" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+    <label class="check"><input name="ricorda" type="checkbox"> Ricorda questo browser: per 30 giorni non chiedere il codice all'accesso</label>
     <button type="submit">Accedi</button>
     <p id="login-err" class="err" role="alert"></p>
   </form>
@@ -30,6 +31,8 @@
   <nav class="side" id="side">
     <a href="#panoramica" data-p="panoramica">Panoramica</a>
     <a href="#rete" data-p="rete">Rete domestica</a>
+    <a href="#dhcp" data-p="dhcp">DHCP</a>
+    <a href="#vlan" data-p="vlan">VLAN</a>
     <a href="#ap" data-p="ap">Wi‑Fi e access point</a>
     <a href="#profili" data-p="profili">Profili di accesso</a>
     <a href="#porte" data-p="porte">Porte aperte</a>
@@ -64,6 +67,30 @@
       </div>
       <h3>Dispositivi attivi adesso</h3>
       <div id="attivi" class="chips"></div>
+    </section>
+
+    <section id="p-dhcp" class="pagina" hidden>
+      <h3>Range DHCP</h3>
+      <p class="muted">Indirizzi che OPNsense assegna in automatico, per rete. L'IP fisso si dà nella scheda del dispositivo, in «Rete domestica».</p>
+      <p class="msg" id="m-dhcp" role="status"></p>
+      <div id="dhcp-reti"></div>
+    </section>
+
+    <section id="p-vlan" class="pagina" hidden>
+      <h3>VLAN su OPNsense</h3>
+      <p class="muted">Una VLAN creata qui ha il suo DHCP e va solo su Internet: non vede la rete di casa. Poi usala in «Nuova rete su VLAN». Il tag deve arrivare agli access point: porte degli switch e bridge vanno taggate a mano.</p>
+      <table class="tab"><thead><tr><th>VLAN</th><th>Nome</th><th>Commento</th><th class="hide-s">Indirizzo del router</th><th></th></tr></thead><tbody id="vlan-righe"></tbody></table>
+      <p class="muted">Il commento serve solo a te per riconoscere la VLAN: si salva quando lasci la casella.</p>
+      <datalist id="vlan-note"></datalist>
+      <div class="card stretta"><h4>Nuova VLAN</h4>
+        <form id="f-vlan">
+          <label>Nome<input name="nome" required maxlength="32" placeholder="es. telecamere"></label>
+          <label>VLAN<input name="tag" type="number" min="2" max="4094" required></label>
+          <label>Sottorete<input name="sottorete" class="mono" required placeholder="192.168.60.0/24"></label>
+          <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+          <button class="btn" type="submit">Crea la VLAN</button>
+          <p class="msg" id="m-vlan" role="status"></p>
+        </form></div>
     </section>
 
     <section id="p-rete" class="pagina" hidden>
@@ -123,21 +150,8 @@
           <div class="celle-btn"><button class="btn grigio" type="reset">Annulla</button><button class="btn" type="submit">Salva la rete</button></div>
           <p class="muted nota" data-solo="casa">Vale per tutti gli access point di casa. Con WPA3 il roaming veloce (802.11r) si spegne.</p>
           <p class="muted nota" data-solo="ospiti">Gli ospiti escono su Internet ma non vedono i dispositivi di casa né gli altri ospiti. Rete 192.168.60.0/24 su ogni access point del gruppo.</p>
-          <p class="muted nota" data-solo="vlan">L'access point fa solo da ponte sulla VLAN: La VLAN si crea qui sotto o sul router, e le porte degli switch vanno taggate. Poi spunta gli access point qui sopra.</p>
+          <p class="muted nota" data-solo="vlan">L'access point fa solo da ponte sulla VLAN: La VLAN si crea nella pagina VLAN o sul router, e le porte degli switch vanno taggate. Poi spunta gli access point qui sopra.</p>
           <p class="msg" id="m-reti"></p>
-        </form></div>
-      <h3>VLAN su OPNsense</h3>
-      <p class="muted">Una VLAN creata qui ha il suo DHCP e va solo su Internet: non vede la rete di casa. Poi usala in «Nuova rete su VLAN». Il tag deve arrivare agli access point: porte degli switch e bridge vanno taggate a mano.</p>
-      <table class="tab"><thead><tr><th>VLAN</th><th>Nome</th><th class="hide-s">Indirizzo del router</th><th></th></tr></thead><tbody id="vlan-righe"></tbody></table>
-      <datalist id="vlan-note"></datalist>
-      <div class="card stretta"><h4>Nuova VLAN</h4>
-        <form id="f-vlan">
-          <label>Nome<input name="nome" required maxlength="32" placeholder="es. telecamere"></label>
-          <label>VLAN<input name="tag" type="number" min="2" max="4094" required></label>
-          <label>Sottorete<input name="sottorete" class="mono" required placeholder="192.168.60.0/24"></label>
-          <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
-          <button class="btn" type="submit">Crea la VLAN</button>
-          <p class="msg" id="m-vlan" role="status"></p>
         </form></div>
       <h3>Access point</h3>
       <div id="aps" class="cards"></div>
@@ -228,6 +242,8 @@
           <button class="btn" type="submit">Scarica backup</button>
           <p class="msg" id="m-backup"></p>
         </form></div>
+      <h3>Accesso al pannello</h3>
+      <p><button class="btn grigio" type="button" id="b-dimentica">Dimentica i browser ricordati</button> <span class="msg" id="m-dimentica" role="status"></span></p>
       <h3>Ultime revisioni della configurazione</h3>
       <p class="muted">OPNsense ne salva una a ogni modifica. Per tornare a una di queste: OPNsense → Sistema → Configurazione → Cronologia.</p>
       <table class="tab"><thead><tr><th>Quando</th><th>Modifica</th><th class="hide-s">Utente</th></tr></thead><tbody id="revisioni"></tbody></table>
