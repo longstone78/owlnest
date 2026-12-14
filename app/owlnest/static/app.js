@@ -181,6 +181,8 @@ function disegnaRete() {
   $("#conta").textContent = `${lista.length} dispositivi mostrati su ${dati.dispositivi.length}`;
 }
 
+const ghz = (banda) => parseFloat(String(banda).replace(",", ".")) || 0;
+
 function disegnaAP() {
   $("#aps").innerHTML = dati.ap.map((a) => {
     const ow = a.openwisp;
@@ -189,7 +191,7 @@ function disegnaAP() {
       <dl><dt>Modello</dt><dd>${esc(a.modello || "—")}</dd><dt>Firmware</dt><dd>${esc(a.versione || "—")}</dd>
       <dt>Acceso da</dt><dd>${durata(a.uptime)}</dd>
       <dt>OpenWISP</dt><dd>${ow ? `config ${esc(ow.config)} · salute ${esc(ow.salute)}` : "non registrato"}</dd></dl>
-      ${a.radio.map((r) => `<div class="radio"><dl><dt>${esc(r.banda)} · canale ${esc(r.canale)}</dt><dd>${esc(r.ssid)}</dd>
+      ${[...a.radio].sort((x, y) => String(x.ssid).localeCompare(String(y.ssid), undefined, { sensitivity: "base", numeric: true }) || ghz(x.banda) - ghz(y.banda)).map((r) => `<div class="radio"><dl><dt>${esc(r.banda)} · canale ${esc(r.canale)}</dt><dd>${esc(r.ssid)}</dd>
         <dt>Client</dt><dd>${r.clienti}</dd><dt>Potenza</dt><dd>${esc(r.txpower)} dBm</dd></dl></div>`).join("")}
       ${a.online ? `<div class="celle-btn"><button class="btn piccolo grigio" data-ap-scan="${esc(a.nome)}">Scansione canali</button>
         ${ow ? `<button class="btn piccolo grigio" data-ap-radio="${esc(a.nome)}">Canale e potenza</button>` : ""}
@@ -893,17 +895,20 @@ async function disegnaReti() {
   try { reti = await api("/api/reti"); } catch (e) { $("#reti").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const casa = reti.fisse.find((f) => f.tipo === "casa");
   const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>
-    ${reti.ap.map((a) => `<td><input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" ${f.tipo === "casa" ? `data-casa="${esc(a.nome)}"` : "disabled"} ${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}
+    ${reti.ap.map((a) => `<td>${f.tipo === "casa" ? `<input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" data-casa="${esc(a.nome)}" ${casa.ap.includes(a.nome) ? "checked" : ""}>` : ""}${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? caselle(f.ssid, a) : ""}</td>`).join("")}
     <td><button class="btn piccolo grigio" data-rete-mod="${f.tipo}">Modifica</button></td></tr>`).join("");
   const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
-    ${reti.ap.map((a) => spuntaRete(r, a)).join("")}
+    ${reti.ap.map((a) => `<td>${caselle(r.ssid, a, r)}</td>`).join("")}
     <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
   const altre = reti.altre.map((r) => `<tr><td>${esc(r.ssid)}<span class="sub">configurata sull'access point</span></td><td>—</td>
-    ${reti.ap.map((a) => `<td><input type="checkbox" disabled aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${r.ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}<td><button class="btn piccolo grigio" type="button" data-importa="${esc(r.ssid)}">Importa in owlnest</button></td></tr>`).join("");
+    ${reti.ap.map((a) => `<td>${caselle(r.ssid, a)}</td>`).join("")}<td><button class="btn piccolo grigio" type="button" data-importa="${esc(r.ssid)}">Importa in owlnest</button></td></tr>`).join("");
   $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
     ${reti.ap.map((a) => `<th>${esc(nomeAP(a.nome))}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
     <tbody>${fisse}${righe}${altre}</tbody></table></div>`;
-  if (reti.ap.some((a) => a.config === "modified")) setTimeout(() => location.hash === "#ap" && disegnaReti(), 15000);
+  const tb = $("#reti tbody");  // per nome di rete, di qualunque specie
+  tb.append(...[...tb.rows].sort((a, b) => a.cells[0].firstChild.textContent.localeCompare(b.cells[0].firstChild.textContent, undefined, { sensitivity: "base", numeric: true })));
+  clearTimeout(timerReti);
+  if (reti.ap.some((a) => a.config === "modified")) timerReti = setTimeout(() => location.hash === "#ap" && disegnaReti(), 15000);
 }
 
 // un solo modulo per le tre specie di rete: casa, ospiti, VLAN
@@ -929,7 +934,7 @@ async function modificaRete(tipo, id) {
 $("#b-nuova-rete").onclick = () => modificaRete("vlan");
 
 $("#reti").onchange = async (ev) => {
-  const c = ev.target.closest("[data-rete], [data-casa]");
+  const c = ev.target.closest("[data-casa]");
   if (!c) return;
   const nome = c.dataset.casa;
   if (nome && !confirm(c.checked ? `Aggiungo ${nomeAP(nome)} al Wi‑Fi di casa? Riceverà la rete principale (e quella ospiti se accesa) tramite OpenWISP. Serve che radio0 sia 2,4 GHz e radio1 5 GHz.`
@@ -937,9 +942,8 @@ $("#reti").onchange = async (ev) => {
   c.disabled = true;
   try {
     if (nome) await api(`/api/ap/${encodeURIComponent(nome)}/gruppo`, { method: "POST", body: JSON.stringify({ wifi: c.checked }) });
-    else await api(`/api/reti/${encodeURIComponent(c.dataset.rete)}/ap/${encodeURIComponent(c.dataset.ap)}`, { method: "POST", body: JSON.stringify({ acceso: c.checked }) });
   } catch (e) { alert(e.message); }
-  disegnaReti(); disegnaWifi();
+  inseguiReti();
 };
 
 $("#reti").onclick = async (ev) => {
@@ -1116,17 +1120,36 @@ $("#b-dimentica").onclick = async () => {
   catch (e) { msg("#m-dimentica", e.message, "err"); }
 };
 
-// Spunta di una rete su un AP: grigia se l'AP la trasmette già di suo o la VLAN non ci arriva
-function spuntaRete(r, a) {
-  const messa = a.reti.includes(r.id), locale = (r.locali || []).includes(a.nome);
-  const perche = locale ? "già sull'access point" : !messa && a.vlan_ok === false ? "non raggiungibile dalla VLAN" : "";
-  return `<td title="${esc(perche)}"><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${messa || locale ? "checked" : ""} ${a.config && !perche ? "" : "disabled"}></td>`;
+// Una casella per ogni radio dell'AP (2,4 · 5 · 6 GHz, anche doppie) su cui la rete si può avere.
+// Grigia solo se l'AP non è raggiungibile dalla VLAN o non è in OpenWISP
+const nomeBanda = (b) => ({ "2g": "2,4", "5g": "5", "6g": "6" })[b] || "?";
+function caselle(ssid, a, modello) {
+  const stato = (a.bande || {})[ssid], n = (b) => ["2g", "5g", "6g"].indexOf(b);
+  const prevista = (r) => stato?.[r.nome] ? !stato[r.nome].fissa : !stato && !!modello?.radio.includes(r.nome);
+  const radio = (a.radio || []).filter(prevista).sort((x, y) => n(x.banda) - n(y.banda) || x.nome.localeCompare(y.nome));
+  return `<div class="bande">${radio.map((r) => {
+    const c = stato?.[r.nome], doppia = radio.filter((x) => x.banda === r.banda).length > 1;
+    const perche = !c && a.vlan_ok === false ? "non raggiungibile dalla VLAN" : "";
+    const nome = `${nomeBanda(r.banda)}${doppia ? ` (${r.nome.replace("radio", "")})` : ""}`;
+    return `<label title="${esc(perche)}"><input type="checkbox" data-banda="${esc(r.nome)}" data-ssid="${esc(ssid)}" data-ap="${esc(a.id)}" data-nome="${esc(`${nomeAP(a.nome)} ${nome} GHz`)}" aria-label="${esc(`${ssid} · ${nomeAP(a.nome)} · ${nome} GHz`)}" ${c?.acceso ? "checked" : ""} ${a.config && !perche ? "" : "disabled"}>${esc(nome)}</label>`;
+  }).join("") || "—"}</div>`;
 }
 
-document.addEventListener("click", async (ev) => {
-  const b = ev.target.closest("[data-importa]");
-  if (!b) return;
-  b.disabled = true;
-  try { await api("/api/reti/importa", { method: "POST", body: JSON.stringify({ ssid: b.dataset.importa }) }); disegnaReti(); }
-  catch (e) { alert(e.message); b.disabled = false; }
+document.addEventListener("change", async (ev) => {
+  const c = ev.target.closest("[data-banda]");
+  if (!c) return;
+  if (!c.checked && !confirm(`Spengo ${c.dataset.ssid} su ${c.dataset.nome}: i dispositivi collegati lì si disconnettono. Continuo?`)) { c.checked = true; return; }
+  c.disabled = true;
+  try { await api("/api/reti/banda", { method: "POST", body: JSON.stringify({ ssid: c.dataset.ssid, ap: c.dataset.ap, radio: c.dataset.banda, acceso: c.checked }) }); }
+  catch (e) { alert(e.message); }
+  inseguiReti();
 });
+
+// Dopo una spunta l'AP applica con calma: si ridisegna subito e poi ancora, finché ha avuto il tempo
+let timerReti = null, inseguimento = [];
+function inseguiReti() {
+  inseguimento.forEach(clearTimeout);
+  inseguimento = [0, 5, 12, 25, 45, 90].map((s) => setTimeout(() => {
+    if (location.hash === "#ap") { disegnaReti(); disegnaWifi(); }
+  }, s * 1000));
+}

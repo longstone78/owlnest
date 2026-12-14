@@ -150,6 +150,74 @@ async def imposta_radio(ow, device_id: str, voci: list[dict]) -> None:
         raise ErroreAzione("OpenWISP ha cambiato i template dell'access point: controllali subito")
 
 
+def locali(sezioni: dict, config_ap: dict) -> dict[str, dict]:
+    """SSID configurati sull'AP: {ssid: {"sezioni": [...], "accesa": bool}}. Vale la scelta già scritta in
+    OpenWISP, anche se l'AP non l'ha ancora applicata."""
+    scelte = {x.get("config_value"): x.get("disabled") for x in ((config_ap or {}).get("config") or {}).get("wireless", [])
+              if x.get("config_name") == "wifi-iface"}
+    out: dict[str, dict] = {}
+    for nome, x in sezioni.items():
+        if x.get("ssid") and x.get("mode", "ap") == "ap":
+            v = out.setdefault(x["ssid"], {"sezioni": [], "accesa": False})
+            v["sezioni"].append(nome)
+            v["accesa"] |= str(scelte.get(nome, x.get("disabled", "0"))) not in ("1", "True")
+    return out
+
+
+def sezioni_template(t: dict) -> dict[str, dict]:
+    """Le sezioni wifi-iface che un template crea sull'AP (netjsonconfig le chiama wifi_<nome interfaccia>)."""
+    return {f"wifi_{i['name']}": {"ssid": i["wireless"].get("ssid"), "device": i["wireless"].get("radio"),
+                                  "disabled": "1" if i.get("disabled") else "0"}
+            for i in (t.get("config") or {}).get("interfaces", []) if i.get("type") == "wireless"}
+
+
+def stato_radio(sezioni: dict, config_ap: dict, modelli: list[dict], assegnati: list[str]) -> dict[str, dict]:
+    """{ssid: {radio: {"acceso", "fissa"}}} di un AP. Per le sezioni dei template valgono template e scelte
+    scritte in OpenWISP, anche prima che l'AP le applichi; "fissa" = spenta dal template (banda esclusa)."""
+    scelte = {x.get("config_value"): x.get("disabled") for x in ((config_ap or {}).get("config") or {}).get("wireless", [])
+              if x.get("config_name") == "wifi-iface"}
+    mie, tutte = {}, set()
+    for t in modelli:
+        s = sezioni_template(t)
+        tutte |= set(s)
+        if t["id"] in assegnati:
+            mie.update(s)
+    unite = {n: dict(x) for n, x in sezioni.items() if x.get("mode", "ap") == "ap" and (n in mie or n not in tutte)}
+    for n, x in mie.items():
+        v = unite.setdefault(n, {})
+        v.setdefault("ssid", x["ssid"])
+        v.setdefault("device", x["device"])
+        v["disabled"], v["fissa"] = x["disabled"], x["disabled"] == "1"
+    out: dict[str, dict] = {}
+    for n, v in unite.items():
+        ssid, radio = v.get("ssid"), v.get("device")
+        if not ssid or "{{" in ssid or not radio:
+            continue
+        cella = out.setdefault(ssid, {}).setdefault(radio, {"acceso": False, "fissa": True})
+        fissa = bool(v.get("fissa"))
+        cella["acceso"] |= not fissa and str(scelte.get(n, v.get("disabled", "0"))) not in ("1", "True")
+        cella["fissa"] &= fissa
+    return out
+
+
+async def scrivi_ap(ow, device_id: str, scelte: dict[str, str | None], templates: list[str] | None = None) -> None:
+    """Un'unica modifica all'AP: per ogni sezione wifi-iface "disabled" 0/1, o None per togliere la scelta;
+    e, se dati, i template. Le sezioni wifi-device (radio) restano come sono."""
+    c, attuali = await templates_di(ow, device_id)
+    voluti = attuali if templates is None else templates
+    cfg = dict(c.get("config") or {})
+    voci = [x for x in cfg.pop("wireless", []) if not (x.get("config_name") == "wifi-iface" and x.get("config_value") in scelte)]
+    voci += [{"config_name": "wifi-iface", "config_value": n, "disabled": v} for n, v in scelte.items() if v is not None]
+    if voci:
+        cfg["wireless"] = voci
+    r = await ow.c.patch(f"controller/device/{device_id}/", json={"config": {
+        "backend": c["backend"], "templates": voluti, "context": c.get("context") or {}, "config": cfg}})
+    if r.status_code >= 400:
+        raise ErroreAzione(f"OpenWISP ha rifiutato la modifica (errore {r.status_code})")
+    if sorted(r.json()["config"]["templates"]) != sorted(voluti):
+        raise ErroreAzione("OpenWISP ha cambiato i template dell'access point: controllali subito")
+
+
 async def elimina(ow, template_id: str, device_ids: list[str]) -> None:
     if template_id not in [t["id"] for t in await elenco(ow)]:
         raise ErroreAzione("Rete non trovata")

@@ -192,3 +192,5 @@ html.i18n-attesa body { visibility: hidden; }
 .stati a:hover b { color: var(--accent); }
 @media (max-width: 500px) { .schema { gap: 6px; padding: 12px; } .schema .nodo { font-size: .75rem; } .schema svg { width: 30px; height: 30px; } .schema .filo span { font-size: .65rem; } }
 input[type=checkbox]:disabled { filter: grayscale(1); opacity: .4; cursor: not-allowed; }
+.bande { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.bande label { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; color: var(--muted); }

@@ -960,8 +960,12 @@ async def api_reti(request: Request):
     utente(request)
     ow = _ow()
     modelli = await reti.elenco(ow)
-    ap = [{"nome": n, "id": d["id"], "config": d.get("config"), "gruppo": d.get("gruppo"),
-           "reti": (await reti.templates_di(ow, d["id"]))[1] if d.get("config") else []} for n, d in _ap_openwisp()]
+    ap, config_ap = [], {}
+    tutti = await ow._tutti("controller/template/")
+    for n, d in _ap_openwisp():
+        c, templates = await reti.templates_di(ow, d["id"]) if d.get("config") else ({}, [])
+        config_ap[n] = c
+        ap.append({"nome": n, "id": d["id"], "config": d.get("config"), "gruppo": d.get("gruppo"), "reti": templates})
     g = await ow.gruppo(GRUPPO_WIFI)
     casa = [x["nome"] for x in ap if x["gruppo"] == g["id"]]
     c = g.get("context") or {}
@@ -980,17 +984,112 @@ async def api_reti(request: Request):
 
     for x, ok in zip(ap, await asyncio.gather(*(vede(x["nome"]) for x in ap))):
         x["vlan_ok"] = ok
-    for r in nostre:  # AP che trasmettono già quel nome dalla propria configurazione
-        r["locali"] = sorted(x["nome"] for x in ap if r["id"] not in x["reti"] and _trasmette(x["nome"], r["ssid"]))
-    # reti trasmesse ma non gestite qui (configurate sull'access point): solo da mostrare
+    lette = dict(zip(config_ap, await asyncio.gather(*(_wireless_o_niente(n) for n in config_ap))))
+    for x in ap:
+        radio, sezioni = lette[x["nome"]]
+        x["radio"] = [{"nome": k, "banda": v.get("band") or ""} for k, v in sorted(radio.items())]
+        x["bande"] = reti.stato_radio(sezioni, config_ap[x["nome"]], tutti, x["reti"])
+    # reti configurate sugli AP e non gestite qui
     gestite = {x["ssid"] for x in (*fisse, *nostre)}
-    altre: dict[str, set] = {}
-    for n, a in stato["ap"].items():
-        for radio in a.get("radio") or []:
-            if radio.get("ssid") and radio["ssid"] not in gestite:
-                altre.setdefault(radio["ssid"], set()).add(n)
+    altre: dict[str, dict] = {}
+    for x in ap:
+        for ssid, radio in x["bande"].items():
+            if ssid not in gestite:
+                altre.setdefault(ssid, {})[x["nome"]] = any(v["acceso"] for v in radio.values())
+    for r, t in zip(nostre, modelli):  # radio su cui il template crea la rete
+        r["radio"] = sorted({v["device"] for v in reti.sezioni_template(t).values() if v["disabled"] != "1"})
     return {"reti": nostre, "ap": ap, "fisse": fisse, "note": ctx["reg"].note_vlan(),
-            "altre": [{"ssid": s, "ap": sorted(v)} for s, v in sorted(altre.items())]}
+            "altre": [{"ssid": s, "ap": v} for s, v in sorted(altre.items())]}
+
+
+async def _wireless(nome: str) -> tuple[dict, dict]:
+    """(radio, reti) dalla configurazione dell'AP, con una sola lettura."""
+    v = (await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "wireless"})).get("values") or {}
+    radio = {k: x for k, x in v.items() if x.get(".type") == "wifi-device"}
+    return radio, {k: x for k, x in v.items() if k not in radio}
+
+
+async def _wireless_o_niente(nome: str) -> tuple[dict, dict]:
+    if nome not in ctx.get("aps", {}):
+        return {}, {}
+    try:
+        return await _wireless(nome)
+    except Exception as e:  # AP spento: niente caselle
+        log.warning("%s: Wi‑Fi dell'AP non letto: %s", nome, e)
+        return {}, {}
+
+
+async def _sezioni_wifi(nome: str) -> dict:
+    return (await _wireless(nome))[1]
+
+
+async def _reti_proprie(nome: str, config_ap: dict) -> dict:
+    if nome not in ctx.get("aps", {}):
+        return {}
+    try:
+        return reti.locali(await _sezioni_wifi(nome), config_ap)
+    except Exception as e:  # AP spento: le sue reti non si elencano
+        log.warning("%s: reti dell'AP non lette: %s", nome, e)
+        return {}
+
+
+@app.post("/api/reti/banda")
+async def api_reti_banda(request: Request):
+    """Accende o spegne una rete su UNA radio di un AP. L'ultima radio spenta toglie dall'AP la rete di owlnest."""
+    u = scrittura(request)
+    dati = await request.json()
+    ssid, radio, acceso = str(dati.get("ssid", "")), str(dati.get("radio", "")), bool(dati.get("acceso"))
+    ow = _ow()
+    nome, d = next(((n, d) for n, d in _ap_openwisp() if d["id"] == dati.get("ap")), (None, None))
+    if not nome or nome not in ctx["aps"]:
+        raise HTTPException(404, "access point sconosciuto")
+
+    async def fn():
+        radios, sezioni = await _wireless(nome)
+        if radio not in radios:
+            raise ErroreAzione("Questo access point non ha quella radio")
+        nostra = next((t for t in await reti.elenco(ow) if reti.leggi(t)["ssid"] == ssid), None)
+        _, assegnati = await reti.templates_di(ow, d["id"])
+        create = reti.sezioni_template(nostra) if nostra else {}
+        proprie = {n: x for n, x in sezioni.items() if x.get("ssid") == ssid and x.get("mode", "ap") == "ap" and n not in create}
+
+        if nostra and (nostra["id"] in assegnati or not proprie):
+            mie = [n for n, x in create.items() if x["device"] == radio]
+            attive = {n for n, x in create.items() if x["disabled"] != "1"}
+            if not mie:
+                raise ErroreAzione("Su questa radio owlnest non crea la rete")
+            if not attive.issuperset(mie):
+                raise ErroreAzione("Banda esclusa per questa rete: cambiala in Modifica")
+            if nostra["id"] not in assegnati:
+                if not acceso:
+                    return {}
+                await _controlla_radio(nome)
+                if not await _ubus(ctx["aps"][nome].vede_vlan, rete_lan()):
+                    raise ErroreAzione("Questo access point non è raggiungibile dalla VLAN: non fa da ponte sulla LAN del router")
+                await reti.scrivi_ap(ow, d["id"], {n: None if n in mie else "1" for n in attive}, assegnati + [nostra["id"]])
+            else:
+                c, _ = await reti.templates_di(ow, d["id"])
+                ora = reti.stato_radio({}, c, [nostra], assegnati).get(ssid, {})
+                accese = {n for n, x in create.items() if n in attive and ora.get(x["device"], {}).get("acceso")}
+                accese = accese | set(mie) if acceso else accese - set(mie)
+                if accese:
+                    await reti.scrivi_ap(ow, d["id"], {n: None if n in accese else "1" for n in attive})
+                else:  # nessuna banda: via il template e le sue scelte, in un colpo solo
+                    await reti.scrivi_ap(ow, d["id"], {n: None for n in create}, [t for t in assegnati if t != nostra["id"]])
+        else:  # rete di casa, ospiti o configurata sull'AP: si spegne la sezione, non si cancella
+            mie = [n for n, x in proprie.items() if x.get("device") == radio]
+            if not mie:
+                raise ErroreAzione("Rete non trovata su questa radio")
+            if any(n.startswith("cfg") for n in mie):
+                raise ErroreAzione("Rete senza nome nella configurazione dell'access point: spegnila da LuCI")
+            # per le sezioni dei template di owlnest riaccendere = togliere la scelta, così vale il template
+            su = None if all(n.startswith(f"wifi_{config.ident()}") for n in mie) else "0"
+            await reti.scrivi_ap(ow, d["id"], {n: su if acceso else "1" for n in mie})
+        stato["openwisp"] = await ow.dispositivi()
+        return {}
+
+    await esegui(request, u, "accendi rete sull'AP" if acceso else "spegni rete sull'AP", nome, {"ssid": ssid, "radio": radio}, fn)
+    return {"ok": True}
 
 
 def _trasmette(nome: str, ssid: str) -> bool:
@@ -1002,14 +1101,17 @@ async def api_reti_importa(request: Request):
     u = scrittura(request)
     ssid = str((await request.json()).get("ssid", ""))
     ow = _ow()
-    nome = next((n for n in stato["ap"] if _trasmette(n, ssid) and n in ctx["aps"]), None)
+    nome = None
+    for n in ctx["aps"]:  # dalla configurazione: vale anche per una rete spenta
+        if ssid in await _reti_proprie(n, {}):
+            nome = n
+            break
     if not nome:
         raise HTTPException(404, "Rete non trovata sugli access point")
     org = (await ow.gruppo(GRUPPO_WIFI))["organization"]
 
     async def fn():
-        sezioni = await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "wireless", "type": "wifi-iface"})
-        return {"id": await reti.salva(ow, reti.da_uci(sezioni.get("values") or {}, ssid), org, None, senza_vlan=True)}
+        return {"id": await reti.salva(ow, reti.da_uci(await _sezioni_wifi(nome), ssid), org, None, senza_vlan=True)}
 
     await esegui(request, u, "importa rete Wi‑Fi", nome, {"ssid": ssid}, fn)
     return {"ok": True}

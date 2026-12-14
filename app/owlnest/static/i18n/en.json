@@ -700,5 +700,15 @@
  "già sull'access point": "already on the access point",
  "importa rete Wi‑Fi": "import Wi‑Fi network",
  "non raggiungibile dalla VLAN": "not reachable by the VLAN",
- "sulla LAN": "on the LAN"
+ "sulla LAN": "on the LAN",
+ "Rete senza nome nella configurazione dell'access point: spegnila da LuCI": "Unnamed network in the access point configuration: turn it off from LuCI",
+ "Spengo {} su {}: i dispositivi collegati lì si disconnettono. Continuo?": "Turning off {} on {}: devices connected there will disconnect. Continue?",
+ "accendi rete sull'AP": "turn on network on AP",
+ "spegni rete sull'AP": "turn off network on AP",
+ "Banda esclusa per questa rete: cambiala in Modifica": "Band excluded for this network: change it in Edit",
+ "Questo access point non ha quella radio": "This access point has no such radio",
+ "Rete non trovata su questa radio": "Network not found on this radio",
+ "Su questa radio owlnest non crea la rete": "owlnest does not create the network on this radio",
+ "{} {} GHz": "{} {} GHz",
+ "{} · {} · {} GHz": "{} · {} · {} GHz"
 }

@@ -60,6 +60,9 @@ def test_api_reti_e_assegnazione(monkeypatch):
     from owlnest import main
 
     class OW:
+        async def _tutti(self, path):
+            return await elenco(self)
+
         async def gruppo(self, nome):
             return {"id": "g", "organization": "o", "templates": [], "context": {main.K_ssid: "Casa"}}
 
@@ -79,10 +82,15 @@ def test_api_reti_e_assegnazione(monkeypatch):
     monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
     monkeypatch.setattr(reti, "elenco", elenco)
     monkeypatch.setattr(reti, "templates_di", templates_di)
+
+    class AP:
+        async def call(self, obj, metodo, args=None):
+            return {"values": {"radio0": {".type": "wifi-device", "band": "2g"}, "a": {"ssid": "solo-locale", "device": "radio0"}}}
+    monkeypatch.setitem(main.ctx, "aps", {"ap1": AP()})
     r = asyncio.run(main.api_reti(None))
     assert r["ap"][0]["reti"] == ["r"] and r["fisse"] == [{"ssid": "Casa", "tipo": "casa", "ap": ["ap1"]},
                                                      {"ssid": None, "tipo": "ospiti", "ap": [], "attiva": False}]
-    assert r["altre"] == [{"ssid": "solo-locale", "ap": ["ap1"]}]
+    assert r["altre"] == [{"ssid": "solo-locale", "ap": {"ap1": True}}]
     assert "password123" not in str(r)
 
 
@@ -195,3 +203,136 @@ def test_endpoint_importa_e_assegna_chiamano_davvero_l_ap(monkeypatch):
     asyncio.run(main.api_reti_importa(Richiesta({"ssid": "Locale"})))
     asyncio.run(main.api_reti_assegna("r", "d2", Richiesta({"acceso": True})))
     assert fatti == [("Locale", True), ("d2", True)]
+
+
+def test_spegnere_una_rete_dell_ap_non_la_cancella_e_non_tocca_il_resto():
+    sez = {"r0": {"ssid": "X", "disabled": "0"}, "r1": {"ssid": "X"}, "cli": {"ssid": "X", "mode": "sta"}}
+    assert reti.locali(sez, {})["X"] == {"sezioni": ["r0", "r1"], "accesa": True}
+    spenta = {"config": {"wireless": [{"config_name": "wifi-iface", "config_value": n, "disabled": "1"} for n in ("r0", "r1")]}}
+    assert reti.locali(sez, spenta)["X"]["accesa"] is False
+    inviato = {}
+
+    class Risposta:
+        status_code = 200
+
+        def __init__(self, d=None):
+            self.d = d
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.d
+
+    class C:
+        async def get(self, path):
+            return Risposta({"config": {"backend": "b", "templates": ["t"], "config": {"wireless": [
+                {"config_name": "wifi-device", "config_value": "radio0", "channel": 6}]}}})
+
+        async def patch(self, path, json):
+            inviato.update(json["config"])
+            return Risposta(json)
+
+    asyncio.run(reti.scrivi_ap(type("O", (), {"c": C()})(), "d", {"r0": "1"}))
+    assert inviato["templates"] == ["t"]
+    assert inviato["config"]["wireless"] == [{"config_name": "wifi-device", "config_value": "radio0", "channel": 6},
+                                             {"config_name": "wifi-iface", "config_value": "r0", "disabled": "1"}]
+
+
+def test_stato_per_radio_e_scelte_in_un_colpo_solo():
+    modello = {"id": "t", "config": reti.costruisci("N", "password123", 30, False)}
+    g0, g1 = sorted(reti.sezioni_template(modello))
+    sez = {"r2": {"ssid": "N", "device": "radio2"}, "sta": {"ssid": "N", "device": "radio3", "mode": "sta"}}
+    spenta = {"config": {"wireless": [{"config_name": "wifi-iface", "config_value": g1, "disabled": "1"}]}}
+    s = reti.stato_radio(sez, spenta, [modello], ["t"])["N"]
+    assert {k: v["acceso"] for k, v in s.items()} == {"radio0": True, "radio1": False, "radio2": True}
+    # template tolto ma AP non ancora aggiornato: le sue sezioni non contano più
+    assert "radio0" not in reti.stato_radio({g0: {"ssid": "N", "device": "radio0"}}, {}, [modello], []).get("N", {})
+    inviato = {}
+
+    class Risposta:
+        status_code = 200
+
+        def __init__(self, d):
+            self.d = d
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.d
+
+    class C:
+        async def get(self, path):
+            return Risposta({"config": {"backend": "b", "templates": [], "config": {"wireless": [
+                {"config_name": "wifi-device", "config_value": "radio0"},
+                {"config_name": "wifi-iface", "config_value": g0, "disabled": "1"}]}}})
+
+        async def patch(self, path, json):
+            inviato.update(json["config"])
+            return Risposta(json)
+
+    asyncio.run(reti.scrivi_ap(type("O", (), {"c": C()})(), "d", {g0: None, g1: "1"}, ["t"]))
+    assert inviato["templates"] == ["t"]
+    assert inviato["config"]["wireless"] == [{"config_name": "wifi-device", "config_value": "radio0"},
+                                             {"config_name": "wifi-iface", "config_value": g1, "disabled": "1"}]
+
+
+def test_banda_assegna_in_un_colpo_solo_e_l_ultima_spenta_toglie_il_template(monkeypatch):
+    from owlnest import main
+    modello = {"id": "t", "config": reti.costruisci("N", "password123", 30, False)}
+    g0, g1 = sorted(reti.sezioni_template(modello))
+    ap_stato = {"templates": [], "config": {}}
+    scritture = []
+
+    class AP:
+        async def call(self, obj, metodo, args=None):
+            return {"values": {f"radio{i}": {".type": "wifi-device", "band": b} for i, b in enumerate(("2g", "5g"))}}
+
+        async def vede_vlan(self, rete):
+            return True
+
+    class OW:
+        async def dispositivi(self):
+            return [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}]
+
+    class Richiesta:
+        def __init__(self, radio, acceso):
+            self.dati = {"ap": "d", "ssid": "N", "radio": radio, "acceso": acceso}
+
+        async def json(self):
+            return self.dati
+
+    async def templates_di(ow, d):
+        return {"config": ap_stato["config"]}, list(ap_stato["templates"])
+
+    async def scrivi_ap(ow, d, scelte, templates=None):
+        scritture.append((scelte, templates))
+        if templates is not None:
+            ap_stato["templates"] = templates
+        ap_stato["config"] = {"wireless": [{"config_name": "wifi-iface", "config_value": n, "disabled": v} for n, v in scelte.items() if v]}
+
+    async def elenco(ow):
+        return [modello]
+
+    async def esegui(request, u, azione, oggetto, dettagli, fn):
+        return await fn()
+
+    async def niente(nome):
+        return None
+
+    for cosa, con in (("scrittura", lambda r: "u"), ("esegui", esegui), ("rete_lan", lambda: "192.0.2.1/24"), ("_controlla_radio", niente)):
+        monkeypatch.setattr(main, cosa, con)
+    for cosa, con in (("templates_di", templates_di), ("scrivi_ap", scrivi_ap), ("elenco", elenco)):
+        monkeypatch.setattr(reti, cosa, con)
+    monkeypatch.setitem(main.ctx, "ow", OW())
+    monkeypatch.setitem(main.stato, "ap", {"ap1": {}})
+    monkeypatch.setitem(main.ctx, "aps", {"ap1": AP()})
+    monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
+    asyncio.run(main.api_reti_banda(Richiesta("radio0", True)))
+    assert scritture[-1] == ({g0: None, g1: "1"}, ["t"])
+    asyncio.run(main.api_reti_banda(Richiesta("radio1", True)))
+    assert scritture[-1] == ({g0: None, g1: None}, None)
+    asyncio.run(main.api_reti_banda(Richiesta("radio1", False)))
+    asyncio.run(main.api_reti_banda(Richiesta("radio0", False)))
+    assert scritture[-1] == ({g0: None, g1: None}, [])
