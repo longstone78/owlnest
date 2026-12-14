@@ -19,6 +19,11 @@ function byte(v) {
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
   return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
 }
+function durata(s) {
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  return s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 86400)} g ${Math.floor((s % 86400) / 3600)} h`;
+}
+
 function quando(iso) {
   if (!iso) return "—";
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -206,7 +211,12 @@ function dettaglio(mac) {
       ${w ? `<dt>Access point</dt><dd>${esc(nomeAP(w.ap))}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
         <dt>Segnale</dt><dd>${barre(w.tacche)}${esc(w.signal)} dBm</dd>
         <dt>Velocità ↓/↑</dt><dd>${bps((w.tx_rate || 0) * 1000)} / ${bps((w.rx_rate || 0) * 1000)}</dd>
-        <dt>Traffico ↓/↑</dt><dd>${byte(w.tx_bytes)} / ${byte(w.rx_bytes)}</dd>` : ""}
+        <dt>Traffico ↓/↑</dt><dd>${byte(w.tx_bytes)} / ${byte(w.rx_bytes)}</dd>
+        ${w.standard ? `<dt>Standard</dt><dd>${esc(w.standard)}</dd>` : ""}
+        ${w.larghezza ? `<dt>Larghezza canale</dt><dd>${esc(w.larghezza)} MHz</dd>` : ""}
+        ${w.flussi ? `<dt>Flussi</dt><dd>${esc(w.flussi)}</dd>` : ""}
+        ${w.rumore != null && w.signal != null ? `<dt>Segnale sul rumore</dt><dd>${esc(w.signal - w.rumore)} dB</dd>` : ""}
+        ${w.da_secondi != null ? `<dt>Collegato da</dt><dd>${durata(w.da_secondi)}</dd>` : ""}` : ""}
       <dt>Fonti</dt><dd>${esc(x.fonti.join(", "))}</dd>
     </dl></div>
     <div class="azioni">
@@ -292,7 +302,8 @@ function pagina() {
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
   if (p === "eventi") disegnaEventi();
-  if (p === "panoramica") { disegnaTraffico(); leggiConnessioni(); }
+  if (p === "diagnosi") disegnaDiagnosi();
+  if (p === "panoramica") { disegnaTraffico(); leggiConnessioni(); disegnaVolume(); }
   if (p === "profili") disegnaProfili();
   if (p === "ap") { disegnaWifi(); disegnaOspiti(); disegnaReti(); }
   if (p === "vpn") disegnaVPN();
@@ -944,3 +955,34 @@ document.querySelectorAll("button[data-lingua]").forEach((b) => {
   b.classList.toggle("on", b.dataset.lingua === window.LINGUA);
   b.onclick = () => window.cambiaLingua(b.dataset.lingua);
 });
+
+// volume dati: i periodi iniziano a mezzanotte nel fuso di chi guarda (settimana da lunedì)
+async function disegnaVolume() {
+  const giorno = (indietro) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - indietro); return d; };
+  const primo = giorno(0); primo.setDate(1);
+  const inizi = { oggi: giorno(0), ieri: giorno(1), settimana: giorno((new Date().getDay() + 6) % 7), mese: primo };
+  const q = Object.entries(inizi).map(([k, d]) => `${k}=${d.getTime() / 1000}`).join("&");
+  let p;
+  try { p = (await api(`/api/volume?${q}`)).periodi; } catch (x) { $("#volume").innerHTML = `<tr><td colspan="4" class="err">${esc(x.message)}</td></tr>`; return; }
+  const nomi = { oggi: "Oggi", ieri: "Ieri", settimana: "Questa settimana", mese: "Questo mese" };
+  const data = (ms) => new Date(ms).toLocaleDateString(window.LOCALE, { day: "numeric", month: "short" });
+  $("#volume").innerHTML = Object.entries(nomi).map(([k, n]) => {
+    const v = p[k];
+    const note = [v.dal ? `<span class="sub">dal ${esc(data(v.dal))}</span>` : "", v.ore_mancanti ? `<span class="sub">ore senza dati: ${esc(v.ore_mancanti)}</span>` : ""].join("");
+    return `<tr><td>${n}${note}</td><td>${byte(v.giu)}</td><td>${byte(v.su)}</td><td>${byte(v.giu + v.su)}</td></tr>`;
+  }).join("");
+}
+
+const ESITI = { ok: ["ok", "a posto"], attenzione: ["warn", "da controllare"], errore: ["bad", "errore"], info: ["", "informazione"] };
+async function disegnaDiagnosi() {
+  const b = $("#b-diagnosi"); b.disabled = true; $("#diagnosi-quando").textContent = "Verifico…";
+  try {
+    const { righe } = await api("/api/diagnosi");
+    for (const [gruppo, id] of [["Funzionamento", "#diagnosi-funzionamento"], ["Sicurezza", "#diagnosi-sicurezza"]]) {
+      $(id).innerHTML = righe.filter((r) => r.gruppo === gruppo).map((r) => `<li><a href="#${esc(r.vai)}"><span class="dot ${ESITI[r.esito][0]}" role="img" aria-label="${ESITI[r.esito][1]}" title="${ESITI[r.esito][1]}"></span><b>${esc(r.titolo)}</b><span class="muted">${esc(r.testo)}</span></a></li>`).join("");
+    }
+    $("#diagnosi-quando").textContent = `Verificato alle ${new Date().toLocaleTimeString(window.LOCALE, { timeStyle: "short" })}`;
+  } catch (x) { $("#diagnosi-quando").textContent = `Errore: ${x.message}`; }
+  b.disabled = false;
+}
+$("#b-diagnosi").onclick = disegnaDiagnosi;

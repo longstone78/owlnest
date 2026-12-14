@@ -46,3 +46,33 @@ def serie_traffico(dati: dict, punti: int) -> list[list]:
         return None if v is None or (isinstance(v, float) and math.isnan(v)) else round(float(v) * 8)
 
     return [[t, bit(giu[t]), bit(su.get(t))] for t in sorted(giu)[-punti:]]
+
+
+def volumi(dati: dict, confini: dict[str, tuple[float, float]]) -> dict[str, dict]:
+    """Byte passati dalla WAN in ogni periodo (da, a) in secondi, dallo storico RRD (byte/s per intervallo).
+
+    `ore_mancanti` conta gli intervalli senza misura; `dal` è la prima misura se il periodo comincia prima.
+    """
+    serie = {s.get("key"): dict((t, v) for t, v in s.get("values", [])) for s in (dati.get("set") or {}).get("data", [])}
+    tempi = sorted(serie.get("inpass", {}))
+    passo = (tempi[1] - tempi[0]) / 1000 if len(tempi) > 1 else 0
+
+    def misura(chiave, t):
+        v = serie.get(chiave, {}).get(t)
+        return None if v is None or math.isnan(float(v)) else float(v)
+
+    out = {}
+    for nome, (da, a) in confini.items():
+        giu, su, mancanti = 0.0, 0.0, 0
+        for t in tempi:
+            if not da <= t / 1000 < a:
+                continue
+            i, o = misura("inpass", t), misura("outpass", t)
+            if i is None or o is None:
+                mancanti += 1
+                continue
+            giu += (i + (misura("inpass6", t) or 0)) * passo
+            su += (o + (misura("outpass6", t) or 0)) * passo
+        out[nome] = {"giu": round(giu), "su": round(su), "ore_mancanti": round(mancanti * passo / 3600),
+                     "dal": tempi[0] if tempi and tempi[0] / 1000 > da + passo else None}
+    return out

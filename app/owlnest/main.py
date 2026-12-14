@@ -30,7 +30,8 @@ from . import certificati as cert
 from . import config
 from . import firmware as fw
 from . import reti
-from .eventi import PERIODI, eventi, serie_traffico
+from .eventi import PERIODI, eventi, serie_traffico, volumi
+from .diagnosi import diagnosi
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
                         valida_orari, valida_servizi)
 from .sources import AdGuard, OPNsense, OpenWISP, UbusAP
@@ -503,6 +504,40 @@ async def api_traffico(request: Request, periodo: str = "24h"):
     except httpx.HTTPError as e:
         raise HTTPException(502, f"OPNsense non ha dato lo storico del traffico: {type(e).__name__}") from e
     return {"punti": serie_traffico(d, punti)}
+
+
+@app.get("/api/volume")
+async def api_volume(request: Request, oggi: float, ieri: float, settimana: float, mese: float):
+    """Gli inizi dei periodi (secondi) li calcola il browser, che sa il fuso orario di chi guarda."""
+    utente(request)
+    try:
+        d = await ctx["scr"].opn.get("diagnostics/systemhealth/get_system_health/wan-traffic/2")
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"OPNsense non ha dato lo storico del traffico: {type(e).__name__}") from e
+    fine = time.time() + 3600
+    return {"periodi": volumi(d, {"oggi": (oggi, fine), "ieri": (ieri, oggi), "settimana": (settimana, fine), "mese": (mese, fine)})}
+
+
+@app.get("/api/diagnosi")
+async def api_diagnosi(request: Request):
+    """Verifica in sola lettura: una fonte che non risponde diventa una riga "non verificabile"."""
+    utente(request)
+
+    async def wifi():
+        ow = _ow()
+        g = await ow.gruppo(GRUPPO_WIFI)
+        ospiti = await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or [])
+        casa = leggi_opzioni((await ow.template(GRUPPO_WIFI)).get("config") or {})
+        return {"sicurezza": casa["sicurezza"], "ospiti": ospiti}
+
+    fonti = {"inoltri": ctx["inoltri"].elenco(), "vpn": ctx["vpn"].stato(), "firmware": ctx["sistema"].firmware(),
+             "certificati": tutti_i_certificati(), "wifi": wifi()}
+    letti = await asyncio.gather(*(asyncio.wait_for(f, 20) for f in fonti.values()), return_exceptions=True)
+    opn = stato["opnsense"]
+    ap = [{"nome": ctx["reg"].nomi_ap().get(n, n), "online": a.get("online"), "versione": a.get("versione"),
+           "config": next((d.get("config") for d in stato["openwisp"] if _stesso_ap(d, n, a)), None)}
+          for n, a in sorted(stato["ap"].items())]
+    return {"righe": diagnosi(_wan(opn), _lan(opn), stato["errori"], ap, stato.get("openwrt_stabile"), **dict(zip(fonti, letti)))}
 
 
 @app.get("/api/eventi")

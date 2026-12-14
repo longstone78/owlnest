@@ -37,6 +37,7 @@
     <a href="#sistema" data-p="sistema">Aggiornamenti e backup</a>
     <a href="#certificati" data-p="certificati">Certificati</a>
     <a href="#eventi" data-p="eventi">Eventi</a>
+    <a href="#diagnosi" data-p="diagnosi">Diagnosi</a>
     <a href="#registro" data-p="registro">Registro modifiche</a>
     <a href="#sorgenti" data-p="sorgenti">Stato sorgenti</a>
     <div class="lingue"><button type="button" data-lingua="en">English</button> · <button type="button" data-lingua="it">Italiano</button></div>
@@ -55,6 +56,11 @@
         <div class="legenda"><span><i class="serie-giu"></i>Scaricati</span><span><i class="serie-su"></i>Inviati</span><span class="muted" id="traffico-punto"></span></div>
         <div id="traffico"></div>
         <details><summary>Vedi i numeri</summary><div class="scorri alto"><table class="tab"><thead><tr><th>Quando</th><th>Scaricati</th><th>Inviati</th></tr></thead><tbody id="traffico-tabella"></tbody></table></div></details>
+      </div>
+      <h3>Volume dati</h3>
+      <div class="card">
+        <table class="tab"><thead><tr><th>Periodo</th><th>Scaricati</th><th>Inviati</th><th>Totale</th></tr></thead><tbody id="volume"></tbody></table>
+        <p class="muted nota">Traffico passato dalla WAN di OPNsense, con la precisione di un'ora.</p>
       </div>
       <h3>Dispositivi attivi adesso</h3>
       <div id="attivi" class="chips"></div>
@@ -127,6 +133,17 @@
         <p class="muted nota">Serve un OpenWrt 25.12 già collegato alla rete di casa come access point (IP fisso nella LAN, DHCP spento). Il comando installa l'agente OpenWISP e l'utente per owlnest; vale 30 minuti e una volta sola.</p>
         <button class="btn" id="b-nuovo-ap">Crea il comando di installazione</button>
         <div id="nuovo-ap" hidden></div></div>
+    </section>
+
+    <section id="p-diagnosi" class="pagina" hidden>
+      <h2>Diagnosi</h2>
+      <p class="muted">Controlla funzionamento e sicurezza. Non cambia niente.</p>
+      <button class="btn" id="b-diagnosi">Verifica di nuovo</button>
+      <p class="muted" id="diagnosi-quando" role="status"></p>
+      <h3>Funzionamento</h3>
+      <div class="card"><ul class="stati" id="diagnosi-funzionamento"></ul></div>
+      <h3>Sicurezza</h3>
+      <div class="card"><ul class="stati" id="diagnosi-sicurezza"></ul></div>
     </section>
 
     <section id="p-eventi" class="pagina" hidden>

@@ -148,7 +148,8 @@ def unisci_dispositivi(
         prec = x["wifi"]
         # Lo stesso client visto da due AP: vince il segnale più forte.
         if prec is None or (c.get("signal") or -999) > (prec.get("signal") or -999):
-            x["wifi"] = {k: c.get(k) for k in ("ap", "iface", "ssid", "band", "signal", "rx_rate", "tx_rate", "rx_bytes", "tx_bytes")}
+            x["wifi"] = {k: c.get(k) for k in ("ap", "iface", "ssid", "band", "signal", "rx_rate", "tx_rate", "rx_bytes", "tx_bytes",
+                                                "standard", "larghezza", "flussi", "rumore", "da_secondi")}
 
     for x in disp.values():
         if not x["connessione"] and x["online"]:

@@ -15,3 +15,14 @@ def test_serie_traffico():
                           {"key": "outpass", "values": [[2, 1], [3, None]]}]}}
     assert serie_traffico(d, 2) == [[2, 80, 8], [3, 8, None]]
     assert serie_traffico({}, 10) == []
+
+
+def test_volumi():
+    from owlnest.eventi import volumi
+    ora = 3_600_000
+    serie = lambda k, v: {"key": k, "values": [[i * ora, x] for i, x in enumerate(v)]}
+    d = {"set": {"data": [serie("inpass", [10, 10, float("nan"), 10]), serie("outpass", [1, 1, 1, 1])]}}
+    r = volumi(d, {"tutto": (0, 4 * 3600), "fine": (3 * 3600, 4 * 3600), "prima": (-86400, 3600)})
+    assert r["tutto"] == {"giu": 3 * 36000, "su": 3 * 3600, "ore_mancanti": 1, "dal": None}
+    assert r["fine"]["giu"] == 36000
+    assert r["prima"]["dal"] == 0

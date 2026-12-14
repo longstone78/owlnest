@@ -51,6 +51,16 @@ class OPNsense:
         return await self.rows("hostdiscovery/service/search")
 
 
+def collegamento(x: dict) -> dict:
+    """Voce di iwinfo assoclist -> standard, larghezza, flussi (verso il client), rumore, secondi collegato."""
+    tx = x.get("tx") or {}
+    standard = next((n for k, n in (("eht", "Wi‑Fi 7"), ("he", "Wi‑Fi 6"), ("vht", "Wi‑Fi 5"), ("ht", "Wi‑Fi 4")) if tx.get(k)),
+                    "802.11a/b/g")
+    flussi = tx.get("nss") or (tx["mcs"] // 8 + 1 if tx.get("ht") and isinstance(tx.get("mcs"), int) else None)
+    return {"standard": standard, "larghezza": tx.get("mhz"), "flussi": flussi, "rumore": x.get("noise"),
+            "da_secondi": x.get("connected_time")}
+
+
 class UbusAP:
     """Un access point OpenWrt raggiunto via JSON-RPC (/ubus) con l'utente rpcd 'hub'.
 
@@ -163,6 +173,12 @@ class UbusAP:
             radio.append({"iface": dev, "ssid": info.get("ssid"), "canale": info.get("channel"), "banda": b,
                           "bssid": (info.get("bssid") or "").lower(),
                           "txpower": info.get("txpower"), "clienti": len(cl)})
+            try:  # dettagli del collegamento (standard, larghezza, flussi): se mancano, l'AP resta online
+                assoc = (await self.call("iwinfo", "assoclist", {"device": dev})).get("results", [])
+            except (RuntimeError, PermissionError) as e:
+                log.warning("%s", e)
+                assoc = []
+            dettagli = {str(x.get("mac", "")).lower(): collegamento(x) for x in assoc}
             for mac, c in cl.items():
                 if not c.get("assoc"):
                     continue
@@ -171,6 +187,7 @@ class UbusAP:
                     "signal": c.get("signal"),
                     "rx_rate": (c.get("rate") or {}).get("rx"), "tx_rate": (c.get("rate") or {}).get("tx"),
                     "rx_bytes": (c.get("bytes") or {}).get("rx"), "tx_bytes": (c.get("bytes") or {}).get("tx"),
+                    **dettagli.get(mac.lower(), {}),
                 })
         return {
             "nome": self.nome, "online": True, "hostname": board.get("hostname"), "modello": board.get("model"),
