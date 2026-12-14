@@ -305,7 +305,7 @@ function pagina() {
   if (p === "diagnosi") disegnaDiagnosi();
   if (p === "panoramica") { disegnaTraffico(); leggiConnessioni(); disegnaVolume(); }
   if (p === "profili") disegnaProfili();
-  if (p === "ap") { disegnaWifi(); disegnaOspiti(); disegnaReti(); }
+  if (p === "ap") { disegnaWifi(); disegnaOspiti(); disegnaReti(); disegnaVLAN(); }
   if (p === "vpn") disegnaVPN();
   if (p === "sistema") disegnaSistema();
   if (p === "certificati") disegnaCertificati();
@@ -1015,3 +1015,37 @@ async function disegnaDiagnosi() {
   b.disabled = false;
 }
 $("#b-diagnosi").onclick = disegnaDiagnosi;
+
+// VLAN su OPNsense: si tolgono solo quelle create da owlnest; crearne o toglierne chiede il codice 2FA
+async function disegnaVLAN() {
+  let v;
+  try { v = (await api("/api/vlan")).vlan; } catch (e) { $("#vlan-righe").innerHTML = `<tr><td colspan="4" class="err">${esc(e.message)}</td></tr>`; return; }
+  $("#vlan-note").innerHTML = v.map((x) => `<option value="${esc(x.tag)}">${esc(x.nome)}</option>`).join("");
+  $("#vlan-righe").innerHTML = v.map((x) => `<tr><td>${esc(x.tag)}</td><td>${esc(x.nome || "—")}</td><td class="mono hide-s">${esc(x.indirizzo || "—")}</td>
+    <td>${x.mia ? `<button class="btn piccolo rosso" type="button" data-vlan="${esc(x.tag)}">Elimina</button>` : `<span class="muted">da OPNsense</span>`}</td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">Nessuna VLAN.</td></tr>`;
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-vlan]");
+  if (!b) return;
+  const codice = prompt(`Elimino la VLAN ${b.dataset.vlan} da OPNsense, con DHCP e regole. Scrivi il codice dell'app di autenticazione.`);
+  if (!codice) return;
+  b.disabled = true; msg("#m-vlan", "Elimino la VLAN…");
+  try {
+    await api(`/api/vlan/${encodeURIComponent(b.dataset.vlan)}/elimina`, { method: "POST", body: JSON.stringify({ codice }) });
+    msg("#m-vlan", "VLAN eliminata.", "ok");
+  } catch (e) { msg("#m-vlan", e.message, "err"); }
+  disegnaVLAN();
+});
+
+$("#f-vlan").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const dati = Object.fromEntries(new FormData(ev.target)), b = ev.target.querySelector("button");
+  b.disabled = true; msg("#m-vlan", "Creo la VLAN su OPNsense…");
+  try {
+    const r = await api("/api/vlan", { method: "POST", body: JSON.stringify(dati) });
+    ev.target.reset(); msg("#m-vlan", `VLAN ${r.tag} creata (${r.indirizzo}).`, "ok"); disegnaVLAN();
+  } catch (e) { msg("#m-vlan", e.message, "err"); }
+  b.disabled = false;
+};

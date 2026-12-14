@@ -32,6 +32,7 @@ from . import firmware as fw
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .diagnosi import diagnosi
+from .vlan import VLAN
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
                         valida_orari, valida_servizi)
 from .sources import AdGuard, OPNsense, OpenWISP, UbusAP
@@ -129,6 +130,7 @@ async def lifespan(app: FastAPI):
     ctx["vpn"] = VPN(ctx["scr"], e.get("OWLNEST_WG_ENDPOINT", ""))
     ctx["sistema"] = Sistema(ctx["scr"])
     ctx["trust"] = cert.Trust(ctx["scr"])
+    ctx["vlan"] = VLAN(ctx["scr"])
     ctx["ow"] = ow
     ctx["adguard"] = AdGuard(e["ADGUARD_URL"], e["ADGUARD_USER"], e["ADGUARD_PASSWORD"]) if e.get("ADGUARD_PASSWORD") else None
     ctx["aps"] = {}
@@ -538,6 +540,48 @@ async def api_diagnosi(request: Request):
            "config": next((d.get("config") for d in stato["openwisp"] if _stesso_ap(d, n, a)), None)}
           for n, a in sorted(stato["ap"].items())]
     return {"righe": diagnosi(_wan(opn), _lan(opn), stato["errori"], ap, stato.get("openwrt_stabile"), **dict(zip(fonti, letti)))}
+
+
+@app.get("/api/vlan")
+async def api_vlan(request: Request):
+    utente(request)
+    try:
+        return {"vlan": await ctx["vlan"].elenco()}
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 403:
+            raise HTTPException(400, "Per gestire le VLAN l'utente API di OPNsense deve avere i privilegi VLAN e Assign network ports") from e
+        raise HTTPException(502, "OPNsense non ha dato l'elenco delle VLAN") from e
+
+
+@app.post("/api/vlan")
+async def api_vlan_nuova(request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    conferma_codice(request, dati)
+    nome, tag = str(dati.get("nome", "")).strip(), str(dati.get("tag", "")).strip()
+
+    def annota(passo: str) -> None:  # se si interrompe, il registro dice fin dove era arrivata
+        ctx["reg"].annota(utente=u, ip=ip_client(request), azione="nuova VLAN: passo", oggetto=tag, dettagli={"passo": passo}, esito="ok")
+
+    async def fn():
+        return await ctx["scr"].in_sicurezza(f"VLAN {tag}", lambda: ctx["vlan"].crea(tag, nome, dati.get("sottorete", ""), annota))
+
+    r = await esegui(request, u, "nuova VLAN", tag, {"nome": nome, "sottorete": dati.get("sottorete")}, fn)
+    return {"ok": True, "tag": r["tag"], "indirizzo": r["indirizzo"]}
+
+
+@app.post("/api/vlan/{tag}/elimina")
+async def api_vlan_elimina(tag: int, request: Request):
+    u = scrittura(request)
+    conferma_codice(request, await request.json())
+
+    async def fn():
+        if ctx.get("ow") and any(reti.leggi(t)["vlan"] == tag for t in await reti.elenco(ctx["ow"])):
+            raise ErroreAzione("Una rete Wi‑Fi usa questa VLAN: elimina prima la rete")
+        return await ctx["scr"].in_sicurezza(f"rimozione VLAN {tag}", lambda: ctx["vlan"].elimina(tag))
+
+    await esegui(request, u, "elimina VLAN", str(tag), {}, fn)
+    return {"ok": True}
 
 
 @app.get("/api/eventi")
