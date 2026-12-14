@@ -1008,7 +1008,7 @@ async def api_reti_importa(request: Request):
     org = (await ow.gruppo(GRUPPO_WIFI))["organization"]
 
     async def fn():
-        sezioni = await _ubus(ctx["aps"][nome].call("uci", "get", {"config": "wireless", "type": "wifi-iface"}))
+        sezioni = await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "wireless", "type": "wifi-iface"})
         return {"id": await reti.salva(ow, reti.da_uci(sezioni.get("values") or {}, ssid), org, None, senza_vlan=True)}
 
     await esegui(request, u, "importa rete Wi‑Fi", nome, {"ssid": ssid}, fn)
@@ -1070,7 +1070,7 @@ async def api_reti_assegna(rid: str, device_id: str, request: Request):
     if acceso:
         await _controlla_radio(nome)
         ap: UbusAP | None = ctx["aps"].get(nome)
-        if ap and not await _ubus(ap.vede_vlan(rete_lan())):
+        if ap and not await _ubus(ap.vede_vlan, rete_lan()):
             raise HTTPException(400, "Questo access point non è raggiungibile dalla VLAN: non fa da ponte sulla LAN del router")
         if _trasmette(nome, rete["ssid"]) and rid not in (await reti.templates_di(ow, device_id))[1]:
             raise HTTPException(400, "Questo access point trasmette già questa rete dalla sua configurazione")

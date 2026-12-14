@@ -133,3 +133,65 @@ def test_vede_vlan_solo_se_fa_da_ponte_sulla_lan_del_router():
         return asyncio.run(a.vede_vlan("192.0.2.1/24"))
 
     assert ap("br-lan", "192.0.2.14") and not ap("br-lan", "198.51.100.1") and not ap("eth0", "192.0.2.14")
+
+
+def test_endpoint_importa_e_assegna_chiamano_davvero_l_ap(monkeypatch):
+    from owlnest import main
+
+    class AP:
+        async def call(self, obj, metodo, args=None):
+            return {"values": {"a": {"ssid": "Locale", "network": "lan", "encryption": "psk2+ccmp", "key": "password123"}}}
+
+        async def vede_vlan(self, rete):
+            return True
+
+    class OW:
+        async def gruppo(self, nome):
+            return {"organization": "o"}
+
+        async def dispositivi(self):
+            return []
+
+    class Richiesta:
+        def __init__(self, dati):
+            self.dati = dati
+
+        async def json(self):
+            return self.dati
+
+    fatti = []
+
+    async def salva(ow, dati, org, rid, senza_vlan=False):
+        fatti.append((dati["ssid"], senza_vlan))
+        return "r"
+
+    async def elenco(ow):
+        return [{"id": "r", "config": reti.costruisci("Locale", "password123", None, False)}]
+
+    async def assegna(ow, device, rid, acceso):
+        fatti.append((device, acceso))
+
+    async def esegui(request, u, azione, oggetto, dettagli, fn):
+        return await fn()
+
+    async def templates_di(ow, d):
+        return {}, []
+
+    async def niente(nome):
+        return None
+
+    monkeypatch.setattr(main, "scrittura", lambda r: "u")
+    monkeypatch.setattr(main, "esegui", esegui)
+    monkeypatch.setattr(main, "rete_lan", lambda: "192.0.2.1/24")
+    monkeypatch.setattr(main, "_controlla_radio", niente)
+    monkeypatch.setattr(reti, "salva", salva)
+    monkeypatch.setattr(reti, "elenco", elenco)
+    monkeypatch.setattr(reti, "assegna", assegna)
+    monkeypatch.setattr(reti, "templates_di", templates_di)
+    monkeypatch.setitem(main.ctx, "ow", OW())
+    monkeypatch.setitem(main.ctx, "aps", {"ap1": AP(), "ap2": AP()})
+    monkeypatch.setitem(main.stato, "ap", {"ap1": {"radio": [{"ssid": "Locale"}]}, "ap2": {}})
+    monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap2", "id": "d2", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
+    asyncio.run(main.api_reti_importa(Richiesta({"ssid": "Locale"})))
+    asyncio.run(main.api_reti_assegna("r", "d2", Richiesta({"acceso": True})))
+    assert fatti == [("Locale", True), ("d2", True)]
