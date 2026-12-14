@@ -114,6 +114,23 @@ class UbusAP:
         v = (await self.call("uci", "get", {"config": "wireless", "type": "wifi-device"})).get("values") or {}
         return {nome: x.get("band", "") for nome, x in v.items()}
 
+    async def radio_dettagli(self) -> dict[str, dict]:
+        """Radio dell'AP con impostazioni attuali e canali consentiti dal paese."""
+        v = (await self.call("uci", "get", {"config": "wireless", "type": "wifi-device"})).get("values") or {}
+        out = {}
+        for nome, x in sorted(v.items()):
+            try:  # iwinfo vuole il phy, non "radio0"; una radio guasta non deve nascondere le altre
+                phy = (await self.call("iwinfo", "phyname", {"section": nome}))["phyname"]
+                freq = (await self.call("iwinfo", "freqlist", {"device": phy})).get("results", [])
+                modi = (await self.call("iwinfo", "info", {"device": phy})).get("htmodes", [])
+            except (RuntimeError, KeyError) as e:
+                log.warning("%s %s: %s", self.nome, nome, e)
+                freq, modi = [], []
+            out[nome] = {"banda": x.get("band", ""), "htmodes": modi, "attuale": {k: x.get(k, "") for k in ("channel", "htmode", "txpower")},
+                         "canali": [f["channel"] for f in freq if not f.get("restricted")
+                                     and str(f.get("band", "")) in ("", x.get("band", "")[:1])]}
+        return out
+
     async def lan_semplice(self) -> bool:
         """True se br-lan.<vlan> funziona: la LAN è br-lan, senza filtro VLAN sul ponte (sezioni bridge-vlan)."""
         v = (await self.call("uci", "get", {"config": "network"})).get("values") or {}
@@ -205,11 +222,20 @@ class OpenWISP:
             raise RuntimeError("OpenWISP ha cambiato i template del gruppo: controlla subito il gruppo")
         return d
 
-    async def template_id(self, nome: str) -> str:
+    async def template(self, nome: str) -> dict:
         t = next((x for x in await self._tutti("controller/template/") if x.get("name") == nome), None)
         if not t:
             raise LookupError(f"template OpenWISP '{nome}' non trovato")
-        return t["id"]
+        return t
+
+    async def template_id(self, nome: str) -> str:
+        return (await self.template(nome))["id"]
+
+    async def imposta_config_template(self, template_id: str, cfg: dict) -> dict:
+        r = await self.c.patch(f"controller/template/{template_id}/", json={"config": cfg})
+        if r.status_code >= 400:  # senza r.text: può contenere le password
+            raise RuntimeError(f"OpenWISP ha rifiutato la configurazione Wi‑Fi (errore {r.status_code})")
+        return r.json()
 
     async def imposta_gruppo_dispositivo(self, device_id: str, gruppo_id: str | None) -> None:
         r = await self.c.patch(f"controller/device/{device_id}/", json={"group": gruppo_id})

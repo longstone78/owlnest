@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import totp
-from .azioni import ErroreAzione, Scrittura, valida_ip_lan, valida_mac, valida_nome
+from .azioni import ErroreAzione, Scrittura, nome_host, valida_ip_lan, valida_mac, valida_nome_libero
 from .merge import qualita_segnale, unisci_dispositivi
 from .registro import Registro
 from .servizi import (PROTOCOLLI, VPN, Inoltri, Sistema, qr_svg, valida_descrizione, valida_nome_vpn,
@@ -30,10 +30,12 @@ from . import certificati as cert
 from . import config
 from . import firmware as fw
 from . import reti
+from .eventi import PERIODI, eventi, serie_traffico
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
                         valida_orari, valida_servizi)
 from .sources import AdGuard, OPNsense, OpenWISP, UbusAP
-from .wifi import GRUPPO_WIFI, qr_wifi, riassumi_scansione, trova_cliente, valida_chiave, valida_ssid
+from .wifi import (CAMPI_RADIO, GRUPPO_WIFI, applica_opzioni, larghezze, leggi_opzioni, qr_wifi, valida_radio, riassumi_scansione, trova_cliente, valida_chiave,
+                   valida_opzioni, valida_ssid)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("owlnest")
@@ -290,6 +292,7 @@ async def api_stato(request: Request):
         x["bloccato"] = x["mac"] in bloccati
         p = profili.get(x["mac"])
         x["profilo"] = {"protezione": p["protezione"], "servizi": len(p["servizi"]), "orari": descrivi_orari(p["orari"]),
+                        "nome": p["modello_nome"],
                         "in_pausa": x["mac"] in pausa} if p else None
         if x["wifi"]:
             x["wifi"]["tacche"] = qualita_segnale(x["wifi"].get("signal"))
@@ -319,7 +322,11 @@ async def api_stato(request: Request):
 def dispositivi_correnti() -> list[dict]:
     d_opn = stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}
     clienti = [c for a in stato["ap"].values() for c in a.get("clienti", [])]
-    return unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
+    disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
+    nomi = ctx["reg"].nomi()
+    for x in disp:
+        x["nome_rete"], x["nome"] = x["nome"], nomi.get(x["mac"]) or x["nome"]
+    return sorted(disp, key=lambda x: (not x["online"], x["nome"].lower()))
 
 
 def rete_lan() -> str:
@@ -425,22 +432,25 @@ async def api_nome(mac: str, request: Request):
     u = scrittura(request)
     mac = valida_mac(mac)
     dati = await request.json()
-    nome = valida_nome(dati.get("nome", ""))
+    libero = valida_nome_libero(dati.get("nome", ""))
+    scr: Scrittura = ctx["scr"]
+    hosts = await scr.opn.rows("dnsmasq/settings/search_host")
+    nome = nome_host(dati.get("nome_dns", ""), hosts, mac, libero)
     ip = None
     if dati.get("ip_fisso"):
         ip = valida_ip_lan(dati.get("ip", ""), rete_lan())
         altro = next((x for x in dispositivi_correnti() if x["ip"] == ip and x["mac"] != mac), None)
         if altro:
             raise HTTPException(400, f"L'IP {ip} è già usato da {altro['nome']} ({altro['mac']})")
-    scr: Scrittura = ctx["scr"]
 
     async def fn():
         r = await scr.in_sicurezza(f"nome {mac}", lambda: scr.imposta_host(mac, nome, ip))
+        ctx["reg"].imposta_nome(mac, libero)
         stato["dispositivi_opn"] = await scr.opn.dispositivi()
         return r
 
-    r = await esegui(request, u, "nome e IP fisso" if ip else "nome", mac, {"nome": nome, "ip": ip}, fn)
-    return {"ok": True, "esito": r.get("esito")}
+    r = await esegui(request, u, "nome e IP fisso" if ip else "nome", mac, {"nome": libero, "nome_dns": nome, "ip": ip}, fn)
+    return {"ok": True, "esito": r.get("esito"), "nome_dns": nome}
 
 
 @app.post("/api/dispositivo/{mac}/blocco")
@@ -474,6 +484,36 @@ async def api_blocco(mac: str, request: Request):
 
     await esegui(request, u, "blocca Internet" if blocca else "sblocca Internet", mac, {"nome": nome}, fn)
     return {"ok": True}
+
+
+@app.get("/api/traffico")
+async def api_traffico(request: Request, periodo: str = "24h"):
+    utente(request)
+    if periodo not in PERIODI:
+        raise HTTPException(400, "Periodo non valido")
+    livello, punti = PERIODI[periodo]
+    try:
+        d = await ctx["scr"].opn.get(f"diagnostics/systemhealth/get_system_health/wan-traffic/{livello}")
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"OPNsense non ha dato lo storico del traffico: {type(e).__name__}") from e
+    return {"punti": serie_traffico(d, punti)}
+
+
+@app.get("/api/eventi")
+async def api_eventi(request: Request):
+    utente(request)
+    ow = _ow()
+    letti = {}
+    for chiave, path in (("sessioni", "monitoring/wifi-session/?page_size=100"),
+                         ("notifiche", "notifications/notification/?page_size=50")):
+        try:
+            r = await ow.c.get(path)
+            r.raise_for_status()
+            letti[chiave] = r.json().get("results", [])
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"OpenWISP non ha dato gli eventi: {type(e).__name__}") from e
+    nomi = {x["mac"]: x["nome"] for x in dispositivi_correnti()}
+    return {"eventi": eventi(letti["sessioni"], letti["notifiche"], {**nomi, **ctx["reg"].nomi()}, ctx["reg"].nomi_ap())}
 
 
 @app.get("/api/registro")
@@ -700,7 +740,9 @@ async def api_wifi(request: Request):
         nome, a = next(((k, v) for k, v in stato["ap"].items() if _stesso_ap(d, k, v)), (d["nome"], {}))
         membri.append({"nome": nome, "config": d.get("config"), "online": a.get("online", False),
                        "radio": [r for r in a.get("radio", []) if r.get("ssid") == ssid]})
-    return {"ssid": ssid, "chiave": chiave, "membri": membri, "qr": qr_svg(qr_wifi(ssid, chiave)) if ssid and chiave else None}
+    o = leggi_opzioni((await _ow().template(GRUPPO_WIFI)).get("config") or {})
+    return {"ssid": ssid, "chiave": chiave, "membri": membri, **o,
+            "qr": qr_svg(qr_wifi(ssid, chiave, o["nascosta"])) if ssid and chiave else None}
 
 
 @app.post("/api/wifi")
@@ -714,11 +756,16 @@ async def api_wifi_imposta(request: Request):
     chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get(K_wifi_key, "")
     if not chiave:
         raise HTTPException(400, "Serve una password Wi‑Fi")
-    dettagli = {"ssid_prima": vecchio.get(K_ssid), "ssid": ssid,
+    t = await ow.template(GRUPPO_WIFI)
+    prima = leggi_opzioni(t.get("config") or {})
+    o = valida_opzioni(dati, prima)
+    dettagli = {"ssid_prima": vecchio.get(K_ssid), "ssid": ssid, **o,
                 "password_cambiata": chiave != vecchio.get(K_wifi_key)}  # mai la password nel registro
 
     async def fn():
         await ow.imposta_contesto(g, {**vecchio, K_ssid: ssid, K_wifi_key: chiave})
+        if o != prima:
+            await ow.imposta_config_template(t["id"], applica_opzioni(t["config"], o))
         stato["openwisp"] = await ow.dispositivi()
         return {}
 
@@ -747,8 +794,8 @@ async def api_reti(request: Request):
     casa = [x["nome"] for x in ap if x["gruppo"] == g["id"]]
     c = g.get("context") or {}
     fisse = [{"ssid": c.get(K_ssid), "tipo": "casa", "ap": casa}]
-    if await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or []):
-        fisse.append({"ssid": c.get(K_ospiti_ssid), "tipo": "ospiti", "ap": casa})
+    attiva = await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or [])
+    fisse.append({"ssid": c.get(K_ospiti_ssid), "tipo": "ospiti", "ap": casa if attiva else [], "attiva": attiva})
     return {"reti": [reti.leggi(t) for t in modelli], "ap": ap, "fisse": fisse}
 
 
@@ -871,6 +918,46 @@ async def api_wifi_scansione(nome: str, request: Request):
         reti = await _ubus(ap.scansione, r["iface"])
         out.append({"iface": r["iface"], "banda": r["banda"], "canale": r["canale"], **riassumi_scansione(reti, r["banda"] or "", propri)})
     return {"ap": nome, "radio": out}
+
+
+async def _radio_di(nome: str) -> tuple[dict, str]:
+    """Radio di un AP (con le larghezze possibili) e il suo id OpenWISP."""
+    ap: UbusAP | None = ctx["aps"].get(nome)
+    d = dict(_ap_openwisp()).get(nome)
+    if not ap or not d or not d.get("config"):
+        raise HTTPException(404, "Questo access point non ha una configurazione in OpenWISP")
+    radio = await _ubus(ap.radio_dettagli)
+    for r in radio.values():
+        r["larghezze"] = larghezze(r["attuale"]["htmode"], r["banda"], r["htmodes"])
+    return radio, d["id"]
+
+
+@app.get("/api/wifi/ap/{nome}/radio")
+async def api_radio(nome: str, request: Request):
+    utente(request)
+    radio, did = await _radio_di(nome)
+    scelte = await reti.radio_scelte(_ow(), did)
+    for k, r in radio.items():
+        r["scelta"] = {c: (scelte.get(k) or {}).get(c, "") for c in CAMPI_RADIO}
+    return {"radio": radio}
+
+
+@app.post("/api/wifi/ap/{nome}/radio")
+async def api_radio_imposta(nome: str, request: Request):
+    u = scrittura(request)
+    richiesta = (await request.json()).get("radio") or {}
+    radio, did = await _radio_di(nome)
+    voci = valida_radio(richiesta, radio)
+    ow = _ow()
+
+    async def fn():
+        await reti.imposta_radio(ow, did, voci)
+        stato["openwisp"] = await ow.dispositivi()
+        return {}
+
+    await esegui(request, u, "canale e potenza", nome,
+                 {v["config_value"]: {c: v[c] for c in CAMPI_RADIO if c in v} for v in voci}, fn)
+    return {"ok": True}
 
 
 @app.post("/api/wifi/ap/{nome}/riavvia")
@@ -1018,12 +1105,39 @@ async def api_servizi(request: Request):
     return {"servizi": await servizi_adguard()}
 
 
+async def _regole_dal_corpo(dati: dict) -> tuple[bool, list[str], list[dict]]:
+    orari = valida_orari(dati.get("orari") or [])
+    protezione = bool(dati.get("protezione"))
+    servizi = dati.get("servizi") or []
+    if servizi or protezione:
+        servizi = valida_servizi(servizi, {s["id"] for s in await servizi_adguard()})
+    return protezione, servizi, orari
+
+
+async def _applica_regole(annulla) -> dict:
+    """Porta blocchi e AdGuard alle regole appena salvate; se fallisce, il database torna com'era."""
+    try:
+        r = await allinea_blocchi()
+        await allinea_adguard()
+    except Exception:
+        annulla()  # il database deve dire la verità
+        raise
+    return {"esito": "ok", **(r or {})}
+
+
+def _e_il_router(mac: str) -> bool:
+    disp = next((x for x in dispositivi_correnti() if x["mac"] == mac), None)
+    return bool(disp) and disp["ip"] == rete_lan().split("/")[0]
+
+
 @app.get("/api/dispositivo/{mac}/profilo")
 async def api_profilo(mac: str, request: Request):
     utente(request)
     mac = valida_mac(mac)
-    p = ctx["reg"].profili().get(mac) or {"protezione": False, "servizi": [], "orari": []}
-    return {**p, "in_pausa": mac in (ctx.get("pausa") or set())}
+    reg: Registro = ctx["reg"]
+    p = reg.profili().get(mac) or {"protezione": False, "servizi": [], "orari": [], "modello": None}
+    return {**p, "in_pausa": mac in (ctx.get("pausa") or set()),
+            "modelli": [{"id": i, "nome": m["nome"]} for i, m in reg.modelli().items()]}
 
 
 @app.post("/api/dispositivo/{mac}/profilo")
@@ -1031,35 +1145,96 @@ async def api_profilo_salva(mac: str, request: Request):
     u = scrittura(request)
     mac = valida_mac(mac)
     dati = await request.json()
-    orari = valida_orari(dati.get("orari") or [])
-    protezione = bool(dati.get("protezione"))
-    servizi = dati.get("servizi") or []
-    if servizi or protezione:
-        servizi = valida_servizi(servizi, {s["id"] for s in await servizi_adguard()})
+    reg: Registro = ctx["reg"]
+    modello = None
+    if dati.get("modello"):
+        modello = next((i for i in reg.modelli() if str(i) == str(dati["modello"])), None)
+        if modello is None:
+            raise HTTPException(404, "Profilo non trovato")
+        m = reg.modelli()[modello]
+        protezione, servizi, orari = m["protezione"], m["servizi"], m["orari"]
+    else:
+        protezione, servizi, orari = await _regole_dal_corpo(dati)
     disp = next((x for x in dispositivi_correnti() if x["mac"] == mac), None)
     nome = disp["nome"] if disp else mac
-    if orari and disp and disp["ip"] == rete_lan().split("/")[0]:
+    if orari and _e_il_router(mac):
         raise HTTPException(400, "Il router non può avere orari senza Internet")
-    reg: Registro = ctx["reg"]
     prima = reg.profili().get(mac)
 
+    def annulla():
+        if prima:
+            reg.salva_profilo(mac, prima["nome"], prima["protezione"], prima["servizi"], prima["orari"], prima["modello"])
+        else:
+            reg.salva_profilo(mac, nome, False, [], [])
+
     async def fn():
-        reg.salva_profilo(mac, nome, protezione, servizi, orari)
-        try:
-            r = await allinea_blocchi()
-            await allinea_adguard()
-        except Exception:
-            # il database deve dire la verità: si torna al profilo di prima
-            if prima:
-                reg.salva_profilo(mac, prima["nome"], prima["protezione"], prima["servizi"], prima["orari"])
-            else:
-                reg.salva_profilo(mac, nome, False, [], [])
-            raise
-        return {"esito": "ok", **(r or {})}
+        reg.salva_profilo(mac, nome, protezione, servizi, orari, modello)
+        return await _applica_regole(annulla)
 
     await esegui(request, u, "profilo di accesso", mac,
-                 {"nome": nome, "protezione": protezione, "servizi": servizi, "orari": descrivi_orari(orari)}, fn)
+                 {"nome": nome, "profilo": reg.modelli()[modello]["nome"] if modello else None, "protezione": protezione,
+                  "servizi": servizi, "orari": descrivi_orari(orari)}, fn)
     return {"ok": True, "in_pausa": mac in (ctx.get("pausa") or set())}
+
+
+@app.get("/api/profili")
+async def api_profili(request: Request):
+    utente(request)
+    reg: Registro = ctx["reg"]
+    assegnati = reg.profili()
+    return {"profili": [{"id": i, **m, "orari_testo": descrivi_orari(m["orari"]),
+                         "dispositivi": sorted(p["nome"] or mac for mac, p in assegnati.items() if p["modello"] == i)}
+                        for i, m in reg.modelli().items()]}
+
+
+@app.post("/api/profili")
+async def api_profili_salva(request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    reg: Registro = ctx["reg"]
+    nome = valida_nome_libero(dati.get("nome", ""))
+    mid = int(dati["id"]) if str(dati.get("id") or "").isdigit() else None
+    prima = reg.modelli().get(mid)
+    if mid is not None and not prima:
+        raise HTTPException(404, "Profilo non trovato")
+    if any(m["nome"].lower() == nome.lower() and i != mid for i, m in reg.modelli().items()):
+        raise HTTPException(400, "C'è già un profilo con questo nome")
+    protezione, servizi, orari = await _regole_dal_corpo(dati)
+    if orari and any(p["modello"] == mid and _e_il_router(mac) for mac, p in reg.profili().items() if mid is not None):
+        raise HTTPException(400, "Il router non può avere orari senza Internet")
+
+    async def fn():
+        nuovo = reg.salva_modello(mid, nome, protezione, servizi, orari)
+
+        def annulla():
+            if prima:
+                reg.salva_modello(mid, prima["nome"], prima["protezione"], prima["servizi"], prima["orari"])
+            else:
+                reg.elimina_modello(nuovo)
+
+        return await _applica_regole(annulla)
+
+    await esegui(request, u, "salva profilo", nome,
+                 {"protezione": protezione, "servizi": servizi, "orari": descrivi_orari(orari)}, fn)
+    return {"ok": True}
+
+
+@app.post("/api/profili/{mid}/elimina")
+async def api_profili_elimina(mid: int, request: Request):
+    u = scrittura(request)
+    reg: Registro = ctx["reg"]
+    m = reg.modelli().get(mid)
+    if not m:
+        raise HTTPException(404, "Profilo non trovato")
+    if any(p["modello"] == mid for p in reg.profili().values()):
+        raise HTTPException(400, "Prima togli il profilo dai dispositivi che lo usano")
+
+    async def fn():
+        reg.elimina_modello(mid)
+        return {}
+
+    await esegui(request, u, "elimina profilo", m["nome"], {}, fn)
+    return {"ok": True}
 
 
 # --- fase 4: rete ospiti --------------------------------------------------------
@@ -1071,11 +1246,12 @@ async def api_ospiti(request: Request):
     utente(request)
     ow = _ow()
     g = await ow.gruppo(GRUPPO_WIFI)
-    tid = await ow.template_id(TEMPLATE_OSPITI)
+    t = await ow.template(TEMPLATE_OSPITI)
     c = g.get("context") or {}
     ssid, chiave = c.get(K_ospiti_ssid, ""), c.get(K_ospiti_key, "")
-    return {"attiva": tid in (g.get("templates") or []), "ssid": ssid, "chiave": chiave,
-            "qr": qr_svg(qr_wifi(ssid, chiave)) if ssid and chiave else None}
+    o = leggi_opzioni(t.get("config") or {})
+    return {"attiva": t["id"] in (g.get("templates") or []), "ssid": ssid, "chiave": chiave, **o,
+            "qr": qr_svg(qr_wifi(ssid, chiave, o["nascosta"])) if ssid and chiave else None}
 
 
 @app.post("/api/ospiti")
@@ -1084,7 +1260,8 @@ async def api_ospiti_imposta(request: Request):
     dati = await request.json()
     ow = _ow()
     g = await ow.gruppo(GRUPPO_WIFI)
-    tid = await ow.template_id(TEMPLATE_OSPITI)
+    t = await ow.template(TEMPLATE_OSPITI)
+    tid = t["id"]
     vecchio = g.get("context") or {}
     ssid = valida_ssid(dati.get("ssid") or vecchio.get(K_ospiti_ssid, ""))
     chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else vecchio.get(K_ospiti_key, "")
@@ -1092,9 +1269,13 @@ async def api_ospiti_imposta(request: Request):
         raise HTTPException(400, "La rete ospiti deve avere un nome diverso da quella principale")
     attiva = bool(dati.get("attiva"))
     templates = [t for t in (g.get("templates") or []) if t != tid] + ([tid] if attiva else [])
-    dettagli = {"attiva": attiva, "ssid": ssid, "password_cambiata": chiave != vecchio.get(K_ospiti_key)}
+    prima = leggi_opzioni(t.get("config") or {})
+    o = valida_opzioni(dati, prima)
+    dettagli = {"attiva": attiva, "ssid": ssid, **o, "password_cambiata": chiave != vecchio.get(K_ospiti_key)}
 
     async def fn():
+        if o != prima:  # prima del gruppo: la rete si accende già con le opzioni giuste
+            await ow.imposta_config_template(tid, applica_opzioni(t["config"], o))
         await ow.imposta_contesto(g, {**vecchio, K_ospiti_ssid: ssid, K_ospiti_key: chiave}, templates)
         stato["openwisp"] = await ow.dispositivi()
         return {}

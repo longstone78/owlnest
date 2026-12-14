@@ -31,3 +31,18 @@ def test_rinomina_ap(tmp_path):
         valida_etichetta("sala", "lab", ["ap-test", "lab"], reg.nomi_ap())
     reg.rinomina_ap("ap-test", "")
     assert reg.nomi_ap() == {}
+
+
+def test_profili_riutilizzabili(tmp_path):
+    reg = Registro(tmp_path / "r.db")
+    mid = reg.salva_modello(None, "Bambini", True, ["tiktok"], [])
+    reg.salva_profilo("aa", "tablet", False, [], [], mid)
+    p = reg.profili()["aa"]
+    assert p["protezione"] and p["servizi"] == ["tiktok"] and p["modello_nome"] == "Bambini"
+    reg.salva_modello(mid, "Bambini", False, [], [])  # cambiare il profilo cambia il dispositivo
+    assert reg.profili()["aa"]["protezione"] is False
+    reg.salva_profilo("aa", "tablet", False, [], [])
+    assert reg.profili() == {}
+    reg.elimina_modello(mid)
+    assert reg.modelli() == {}
+    Registro(tmp_path / "r.db")  # riaprire un database già migrato non fallisce

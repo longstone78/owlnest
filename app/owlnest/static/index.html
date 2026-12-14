@@ -31,10 +31,12 @@
     <a href="#panoramica" data-p="panoramica">Panoramica</a>
     <a href="#rete" data-p="rete">Rete domestica</a>
     <a href="#ap" data-p="ap">Wi‑Fi e access point</a>
+    <a href="#profili" data-p="profili">Profili di accesso</a>
     <a href="#porte" data-p="porte">Porte aperte</a>
     <a href="#vpn" data-p="vpn">VPN</a>
     <a href="#sistema" data-p="sistema">Aggiornamenti e backup</a>
     <a href="#certificati" data-p="certificati">Certificati</a>
+    <a href="#eventi" data-p="eventi">Eventi</a>
     <a href="#registro" data-p="registro">Registro modifiche</a>
     <a href="#sorgenti" data-p="sorgenti">Stato sorgenti</a>
     <div class="lingue"><button type="button" data-lingua="en">English</button> · <button type="button" data-lingua="it">Italiano</button></div>
@@ -43,6 +45,13 @@
     <section id="p-panoramica" class="pagina">
       <h2>Panoramica</h2>
       <div class="cards" id="cards"></div>
+      <h3>Traffico Internet</h3>
+      <div class="card">
+        <div class="tabs" id="periodi"><button data-periodo="24h" class="on">24 ore</button><button data-periodo="7g">7 giorni</button><button data-periodo="30g">30 giorni</button></div>
+        <div class="legenda"><span><i class="serie-giu"></i>Scaricati</span><span><i class="serie-su"></i>Inviati</span><span class="muted" id="traffico-punto"></span></div>
+        <div id="traffico"></div>
+        <details><summary>Vedi i numeri</summary><div class="scorri alto"><table class="tab"><thead><tr><th>Quando</th><th>Scaricati</th><th>Inviati</th></tr></thead><tbody id="traffico-tabella"></tbody></table></div></details>
+      </div>
       <h3>Dispositivi attivi adesso</h3>
       <div id="attivi" class="chips"></div>
     </section>
@@ -66,43 +75,45 @@
       <p class="muted" id="conta"></p>
     </section>
 
+    <section id="p-profili" class="pagina" hidden>
+      <h2>Profili di accesso</h2>
+      <p class="muted">Un insieme di regole (protezione, app bloccate, orari senza Internet) da assegnare a più dispositivi. Cambiando il profilo cambiano tutti.</p>
+      <div class="scorri"><table class="tab"><thead><tr><th>Profilo</th><th>Regole</th><th>Dispositivi</th><th></th></tr></thead><tbody id="profili"></tbody></table></div>
+      <button class="btn grigio" type="button" id="b-nuovo-profilo">Nuovo profilo</button>
+      <div class="card stretta" id="profilo-modulo" hidden><h4>Profilo</h4>
+        <form id="f-profilo">
+          <input type="hidden" name="id">
+          <label>Nome del profilo<input name="nome" required maxlength="63" placeholder="es. Bambini"></label>
+          <div class="modulo" id="profilo-regole"></div>
+          <div class="celle-btn"><button class="btn grigio" type="reset">Annulla</button><button class="btn" type="submit">Salva il profilo</button></div>
+          <p class="msg" id="m-profili"></p>
+        </form></div>
+    </section>
+
     <section id="p-ap" class="pagina" hidden>
       <h2>Wi‑Fi e access point</h2>
       <div class="cards">
         <div class="card" id="wifi-centrale"></div>
-        <div class="card" id="wifi-modifica"><h4>Cambia la rete</h4>
-          <form id="f-wifi" class="modulo">
-            <label>Nome della rete (SSID)<input name="ssid" required maxlength="32"></label>
-            <label>Nuova password<input name="chiave" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="lascia vuoto per non cambiarla"></label>
-            <button class="btn" type="submit">Applica a tutti gli access point</button>
-            <p class="muted nota">OpenWISP la porta sugli access point del gruppo entro circa 2 minuti. I dispositivi già collegati dovranno ricollegarsi se cambi nome o password.</p>
-            <p class="msg" id="m-wifi"></p>
-          </form></div>
-      </div>
-      <h3>Rete ospiti</h3>
-      <div class="cards">
         <div class="card" id="ospiti"></div>
-        <div class="card"><h4>Imposta la rete ospiti</h4>
-          <form id="f-ospiti" class="modulo">
-            <label class="riga"><input type="checkbox" name="attiva"> Rete ospiti accesa</label>
-            <label>Nome della rete ospiti<input name="ssid" required maxlength="32"></label>
-            <label>Nuova password<input name="chiave" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="lascia vuoto per non cambiarla"></label>
-            <button class="btn" type="submit">Applica</button>
-            <p class="muted nota">Gli ospiti escono su Internet ma non vedono i dispositivi di casa né gli altri ospiti. Rete 192.168.60.0/24 su ogni access point del gruppo.</p>
-            <p class="msg" id="m-ospiti"></p>
-          </form></div>
       </div>
-      <h3>Reti su VLAN</h3>
+      <h3>Reti Wi‑Fi</h3>
       <div id="reti"></div>
-      <div class="card stretta"><h4>Nuova rete o modifica</h4>
+      <button class="btn grigio" type="button" id="b-nuova-rete">Nuova rete su VLAN</button>
+      <div class="card stretta" id="rete-modulo" hidden><h4 id="rete-titolo"></h4>
         <form id="f-reti">
-          <input type="hidden" name="id">
+          <input type="hidden" name="tipo"><input type="hidden" name="id">
+          <label class="riga" data-solo="ospiti"><input type="checkbox" name="attiva"> Rete ospiti accesa</label>
           <label>Nome della rete (SSID)<input name="ssid" required maxlength="32"></label>
-          <label>VLAN<input name="vlan" type="number" min="2" max="4094" required></label>
+          <label data-solo="vlan">VLAN<input name="vlan" type="number" min="2" max="4094"></label>
           <label>Password<input name="chiave" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="lascia vuoto per non cambiarla"></label>
-          <label class="riga"><input type="checkbox" name="isola" checked> Isola i dispositivi tra loro</label>
+          <label>Sicurezza<select name="sicurezza"><option value="wpa2">WPA2</option><option value="wpa2/3">WPA2 e WPA3</option><option value="wpa3">Solo WPA3</option></select></label>
+          <label>Bande<select name="banda"><option value="">2,4 e 5 GHz</option><option value="2g">Solo 2,4 GHz</option><option value="5g">Solo 5 GHz</option></select></label>
+          <label class="riga"><input type="checkbox" name="nascosta"> Nascondi il nome della rete</label>
+          <label class="riga" data-solo="vlan"><input type="checkbox" name="isola"> Isola i dispositivi tra loro</label>
           <div class="celle-btn"><button class="btn grigio" type="reset">Annulla</button><button class="btn" type="submit">Salva la rete</button></div>
-          <p class="muted nota">L'access point fa solo da ponte sulla VLAN: VLAN, DHCP e firewall vanno creati sul router, e le porte degli switch taggate. Poi spunta gli access point qui sopra.</p>
+          <p class="muted nota" data-solo="casa">Vale per tutti gli access point di casa. Con WPA3 il roaming veloce (802.11r) si spegne.</p>
+          <p class="muted nota" data-solo="ospiti">Gli ospiti escono su Internet ma non vedono i dispositivi di casa né gli altri ospiti. Rete 192.168.60.0/24 su ogni access point del gruppo.</p>
+          <p class="muted nota" data-solo="vlan">L'access point fa solo da ponte sulla VLAN: VLAN, DHCP e firewall vanno creati sul router, e le porte degli switch taggate. Poi spunta gli access point qui sopra.</p>
           <p class="msg" id="m-reti"></p>
         </form></div>
       <h3>Access point</h3>
@@ -112,6 +123,12 @@
         <p class="muted nota">Serve un OpenWrt 25.12 già collegato alla rete di casa come access point (IP fisso nella LAN, DHCP spento). Il comando installa l'agente OpenWISP e l'utente per owlnest; vale 30 minuti e una volta sola.</p>
         <button class="btn" id="b-nuovo-ap">Crea il comando di installazione</button>
         <div id="nuovo-ap" hidden></div></div>
+    </section>
+
+    <section id="p-eventi" class="pagina" hidden>
+      <h2>Eventi</h2>
+      <p class="muted">Collegamenti e scollegamenti Wi‑Fi visti dagli access point e avvisi di OpenWISP. Gli ultimi 100.</p>
+      <table class="tab"><thead><tr><th>Quando</th><th>Evento</th><th class="hide-s">Rete e access point</th></tr></thead><tbody id="eventi"></tbody></table>
     </section>
 
     <section id="p-registro" class="pagina" hidden>

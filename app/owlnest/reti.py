@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from . import config
 from .azioni import ErroreAzione
-from .wifi import valida_chiave, valida_ssid
+from .wifi import applica_opzioni, leggi_opzioni, valida_chiave, valida_opzioni, valida_ssid
 
 PREFISSO = f"{config.ident()} Rete: "
 
@@ -44,7 +44,7 @@ def leggi(t: dict) -> dict:
     ponte = next(i for i in ifs if i.get("type") == "bridge")
     w = next(i for i in ifs if i.get("type") == "wireless")["wireless"]
     return {"id": t["id"], "ssid": w["ssid"], "vlan": int(ponte["bridge_members"][0].rsplit(".", 1)[1]),
-            "isola": bool(w.get("isolate"))}
+            "isola": bool(w.get("isolate")), **leggi_opzioni(t["config"])}
 
 
 def chiave_di(t: dict) -> str:
@@ -65,13 +65,14 @@ async def salva(ow, dati: dict, organizzazione: str, rid: str | None) -> str:
     if not vecchio and not dati.get("chiave"):
         raise ErroreAzione("Serve una password Wi‑Fi")
     chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else chiave_di(vecchio)
+    opzioni = valida_opzioni(dati, leggi_opzioni(vecchio["config"] if vecchio else {}))
     for t in esistenti:
         r = leggi(t)
         if t["id"] != rid and (r["vlan"] == vlan or r["ssid"] == ssid):
             raise ErroreAzione(f"C'è già una rete con questo nome o VLAN: {r['ssid']} (VLAN {r['vlan']})")
     corpo = {"name": f"{PREFISSO}{ssid}", "organization": organizzazione, "type": "generic",
              "backend": "netjsonconfig.OpenWrt", "default": False, "required": False,
-             "config": costruisci(ssid, chiave, vlan, dati.get("isola")), "default_values": {}}
+             "config": applica_opzioni(costruisci(ssid, chiave, vlan, dati.get("isola")), opzioni), "default_values": {}}
     r = await (ow.c.put(f"controller/template/{rid}/", json=corpo) if rid else ow.c.post("controller/template/", json=corpo))
     if r.status_code >= 400:
         raise ErroreAzione(f"OpenWISP ha rifiutato la rete: {r.text.replace(chiave, '***')[:200]}")
@@ -99,6 +100,27 @@ async def assegna(ow, device_id: str, template_id: str, acceso: bool) -> None:
         # senza r.text: può contenere le password dei template
         raise ErroreAzione(f"OpenWISP ha rifiutato la modifica (errore {r.status_code})")
     if sorted(r.json()["config"]["templates"]) != sorted(voluti):
+        raise ErroreAzione("OpenWISP ha cambiato i template dell'access point: controllali subito")
+
+
+async def radio_scelte(ow, device_id: str) -> dict[str, dict]:
+    """Le impostazioni radio scritte da owlnest nella configurazione dell'AP (non quelle dei template)."""
+    c, _ = await templates_di(ow, device_id)
+    return {x["config_value"]: x for x in (c.get("config") or {}).get("wireless", []) if x.get("config_name") == "wifi-device"}
+
+
+async def imposta_radio(ow, device_id: str, voci: list[dict]) -> None:
+    """Scrive le sezioni wifi-device nella configurazione del solo AP, lasciando il resto com'è."""
+    c, templates = await templates_di(ow, device_id)
+    cfg = dict(c.get("config") or {})
+    altre = [x for x in cfg.pop("wireless", []) if x.get("config_name") != "wifi-device"]
+    if altre or voci:
+        cfg["wireless"] = altre + voci
+    r = await ow.c.patch(f"controller/device/{device_id}/", json={"config": {
+        "backend": c["backend"], "templates": templates, "context": c.get("context") or {}, "config": cfg}})
+    if r.status_code >= 400:
+        raise ErroreAzione(f"OpenWISP ha rifiutato la modifica (errore {r.status_code})")
+    if sorted(r.json()["config"]["templates"]) != sorted(templates):
         raise ErroreAzione("OpenWISP ha cambiato i template dell'access point: controllali subito")
 
 

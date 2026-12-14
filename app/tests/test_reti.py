@@ -10,7 +10,8 @@ def test_nomi_entro_15_e_lettura():
     c = reti.costruisci("Ospiti", "password123", 4094, True)
     nomi = [i["name"] for i in c["interfaces"]]
     assert all(len("br-" + nomi[0]) <= 15 and len(n) <= 15 for n in nomi) and len(set(nomi)) == 3
-    assert reti.leggi({"id": "x", "config": c}) == {"id": "x", "ssid": "Ospiti", "vlan": 4094, "isola": True}
+    assert reti.leggi({"id": "x", "config": c}) == {"id": "x", "ssid": "Ospiti", "vlan": 4094, "isola": True,
+                                                  "nascosta": False, "sicurezza": "wpa2", "banda": ""}
 
 
 @pytest.mark.parametrize("v", [1, 4095, "x", None])
@@ -78,7 +79,8 @@ def test_api_reti_e_assegnazione(monkeypatch):
     monkeypatch.setattr(reti, "elenco", elenco)
     monkeypatch.setattr(reti, "templates_di", templates_di)
     r = asyncio.run(main.api_reti(None))
-    assert r["ap"][0]["reti"] == ["r"] and r["fisse"] == [{"ssid": "Casa", "tipo": "casa", "ap": ["ap1"]}]
+    assert r["ap"][0]["reti"] == ["r"] and r["fisse"] == [{"ssid": "Casa", "tipo": "casa", "ap": ["ap1"]},
+                                                     {"ssid": None, "tipo": "ospiti", "ap": [], "attiva": False}]
     assert "password123" not in str(r)
 
 

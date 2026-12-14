@@ -18,12 +18,13 @@ English · [Italiano](README.it.md)
 
 | Area | What you can do | Through |
 |---|---|---|
-| Overview | Internet, devices, access points, router health at a glance | OPNsense, ubus |
-| Home network | every device (DHCP, ARP, Wi‑Fi clients) with name, IP, AP, signal; rename; fixed IP; block Internet | OPNsense Dnsmasq + firewall alias |
-| Schedules and protection | time slots without Internet per device; AdGuard parental filter and blocked services (TikTok, games…) | firewall alias, AdGuard Home |
-| Wi‑Fi | one main network on every AP (802.11r/k/v), QR code, guest network isolated from the LAN | OpenWISP templates |
+| Overview | Internet, devices, access points, router health at a glance; WAN traffic over 24 hours, 7 and 30 days | OPNsense (RRD), ubus |
+| Home network | every device (DHCP, ARP, Wi‑Fi clients) with name, IP, AP, signal; free device names (the DNS name is kept, or derived for a new one); fixed IP; block Internet | OPNsense Dnsmasq + firewall alias |
+| Schedules and protection | time slots without Internet; AdGuard parental filter and blocked services (TikTok, games…); per device or as reusable profiles | firewall alias, AdGuard Home |
+| Wi‑Fi | one main network on every AP (802.11r/k/v), QR code, guest network isolated from the LAN; hidden SSID, WPA2 / WPA2+WPA3 / WPA3, 2.4 or 5 GHz only | OpenWISP templates |
 | VLAN networks | extra Wi‑Fi networks, each on its own VLAN, assigned AP by AP from a matrix. The AP only bridges: VLAN, DHCP, firewall and switch tagging are up to you (tagged frames are also visible to the other `br-lan` ports) | one OpenWISP template per network |
-| Access points | live clients, move a client to another AP/band (802.11v), disconnect, channel scan, reboot, add a new AP with one command | ubus (rpcd) |
+| Access points | channel, width and power per radio; live clients, move a client to another AP/band (802.11v), disconnect, channel scan, reboot, add a new AP with one command | ubus (rpcd) |
+| Events | Wi‑Fi connects and disconnects, OpenWISP alerts | OpenWISP monitoring |
 | Port forwards | open/pause/close ports, only to devices with a fixed IP | OPNsense NAT |
 | VPN | add a phone or laptop to WireGuard with a QR code (private key never stored) | OPNsense WireGuard |
 | Updates and backups | OPNsense minor updates; AP firmware rebuilt with the same packages (`owut`); config.xml backup | OPNsense, owut |

@@ -119,3 +119,40 @@ def test_imposta_contesto_rimanda_i_template():
     assert inviati == {"context": {"owlnest_ssid": "x"}, "templates": ["t1"]}
     with pytest.raises(RuntimeError):
         asyncio.run(ow.imposta_contesto({"id": "g1", "name": "g", "templates": []}, {"owlnest_ssid": "x"}))
+
+
+def test_opzioni_rete():
+    from owlnest import reti
+    from owlnest.wifi import applica_opzioni, leggi_opzioni, qr_wifi, valida_opzioni
+
+    base = reti.costruisci("x", "password1", 10, True)
+    di_partenza = {"nascosta": False, "sicurezza": "wpa2", "banda": ""}
+    assert leggi_opzioni(base) == di_partenza
+    assert applica_opzioni(base, di_partenza) == base  # niente cambia finché non si tocca nulla
+    o = {"nascosta": True, "sicurezza": "wpa3", "banda": "5g"}
+    nuovo = applica_opzioni(base, o)
+    assert leggi_opzioni(nuovo) == o
+    w2g, w5g = [i for i in nuovo["interfaces"] if i["type"] == "wireless"]
+    assert w2g["disabled"] and "disabled" not in w5g
+    assert w5g["wireless"]["encryption"]["ieee80211w"] == "2" and w5g["wireless"]["ieee80211r"] is False
+    assert applica_opzioni(nuovo, di_partenza) == base
+    assert valida_opzioni({"banda": "2g"}, o) == {**o, "banda": "2g"}
+    with pytest.raises(ErroreAzione):
+        valida_opzioni({"sicurezza": "wep"}, o)
+    assert qr_wifi("a", "b", True) == "WIFI:T:WPA;S:a;P:b;H:true;;"
+
+
+def test_radio():
+    from owlnest.wifi import larghezze, valida_radio
+
+    modi = ["HT20", "HT40", "VHT20", "VHT40", "VHT80", "VHT80+80", "HE80", "HE160"]
+    assert larghezze("VHT80", "5g", modi) == ["VHT20", "VHT40", "VHT80"]  # un 7530 non fa 160
+    assert larghezze("HE80", "2g", modi) == [] and larghezze("HT20", "2g", modi) == ["HT20", "HT40"]
+    assert larghezze("", "2g", modi) == []
+    radio = {"radio0": {"canali": [1, 6, 11], "larghezze": ["HE20", "HE40"]}}
+    assert valida_radio({"radio0": {"channel": "6", "htmode": "", "txpower": "11"}}, radio) == [
+        {"config_name": "wifi-device", "config_value": "radio0", "channel": "6", "txpower": "11"}]
+    assert valida_radio({"radio0": {}}, radio) == []
+    for brutto in ({"radio9": {}}, {"radio0": {"channel": "36"}}, {"radio0": {"txpower": "99"}}):
+        with pytest.raises(ErroreAzione):
+            valida_radio(brutto, radio)

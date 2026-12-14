@@ -6,6 +6,7 @@ azioni che non lasciano traccia nella configurazione (disconnetti, sposta, scans
 """
 from __future__ import annotations
 
+import copy
 import re
 from collections import Counter
 
@@ -35,10 +36,91 @@ def valida_chiave(v: str) -> str:
     return v
 
 
-def qr_wifi(ssid: str, chiave: str) -> str:
+# sicurezza mostrata nel pannello -> (protocol netjsonconfig, ieee80211w). Con netjsonconfig 1.3
+# "wpa2_personal_mixed" diventa sae-mixed, cioè WPA2 e WPA3 insieme.
+SICUREZZA = {"wpa2": ("wpa2_personal", None), "wpa2/3": ("wpa2_personal_mixed", "1"), "wpa3": ("wpa3_personal", "2")}
+# banda scelta -> radio su cui la rete resta spenta (radio0 = 2,4 GHz, radio1 = 5 GHz)
+BANDE = {"": (), "2g": ("radio1",), "5g": ("radio0",)}
+
+
+def _senza_fili(cfg: dict) -> list[dict]:
+    return [i for i in cfg.get("interfaces", []) if i.get("type") == "wireless"]
+
+
+def leggi_opzioni(cfg: dict) -> dict:
+    """Nascosta, sicurezza e banda di una rete, dalla configurazione netjsonconfig del suo template."""
+    ifs = _senza_fili(cfg)
+    w = ifs[0]["wireless"] if ifs else {}
+    proto = (w.get("encryption") or {}).get("protocol")
+    spente = {i["wireless"].get("radio") for i in ifs if i.get("disabled")}
+    return {"nascosta": bool(w.get("hidden")),
+            "sicurezza": next((k for k, v in SICUREZZA.items() if v[0] == proto), "wpa2"),
+            "banda": next((k for k, v in BANDE.items() if set(v) == spente), "")}
+
+
+def valida_opzioni(dati: dict, prima: dict) -> dict:
+    """Le opzioni chieste; quelle non mandate restano come prima."""
+    o = {k: dati.get(k, prima[k]) for k in ("nascosta", "sicurezza", "banda")}
+    if o["sicurezza"] not in SICUREZZA or o["banda"] not in BANDE:
+        raise ErroreAzione("Sicurezza o banda non valida")
+    o["nascosta"] = bool(o["nascosta"])
+    return o
+
+
+def applica_opzioni(cfg: dict, o: dict) -> dict:
+    """Copia di cfg con le opzioni scritte nelle interfacce wireless. I valori di partenza
+    (WPA2, visibile, tutte le bande) non aggiungono nessuna chiave."""
+    cfg = copy.deepcopy(cfg)
+    proto, mfp = SICUREZZA[o["sicurezza"]]
+    for i in _senza_fili(cfg):
+        w = i["wireless"]
+        w["encryption"]["protocol"] = proto
+        for dove, chiave, valore in ((w["encryption"], "ieee80211w", mfp), (w, "hidden", o["nascosta"] or None),
+                                     (i, "disabled", w.get("radio") in BANDE[o["banda"]] or None)):
+            if valore is None:
+                dove.pop(chiave, None)
+            else:
+                dove[chiave] = valore
+        if "mobility_domain" in w:  # il roaming veloce qui è configurato solo per WPA2
+            w["ieee80211r"] = o["sicurezza"] == "wpa2"
+    return cfg
+
+
+CAMPI_RADIO = ("channel", "htmode", "txpower")
+
+
+def larghezze(htmode: str, banda: str, supportati: list[str]) -> list[str]:
+    """Larghezze che la radio sa fare (dall'htmodes di iwinfo), dello stesso standard di quella attuale."""
+    m = re.match(r"^(EHT|HE|VHT|HT)\d+", htmode or "")
+    if not m:
+        return []
+    massimo = 40 if banda == "2g" else 320
+    return [x for x in supportati if re.fullmatch(rf"{m[1]}(\d+)", x) and int(x[len(m[1]):]) <= massimo]
+
+
+def valida_radio(richiesta: dict, radio: dict) -> list[dict]:
+    """Dalle scelte del pannello alle sezioni UCI "wifi-device" da scrivere. Un campo vuoto non è
+    gestito: l'AP tiene il suo valore. radio: {nome: {"banda", "canali", "larghezze"}}."""
+    voci = []
+    for nome, scelte in (richiesta or {}).items():
+        r = radio.get(nome)
+        if not r:
+            raise ErroreAzione("Radio sconosciuta")
+        ammessi = {"channel": ["auto", *map(str, r["canali"])], "htmode": r["larghezze"],
+                   "txpower": [str(n) for n in range(1, 31)]}
+        v = {k: str(scelte.get(k) or "") for k in CAMPI_RADIO}
+        if any(x and x not in ammessi[k] for k, x in v.items()):
+            raise ErroreAzione("Canale, larghezza o potenza non validi per questa radio")
+        v = {k: x for k, x in v.items() if x}
+        if v:
+            voci.append({"config_name": "wifi-device", "config_value": nome, **v})
+    return voci
+
+
+def qr_wifi(ssid: str, chiave: str, nascosta: bool = False) -> str:
     """Testo del QR standard per unirsi a una rete Wi‑Fi (Android e iOS lo leggono dalla fotocamera)."""
     e = lambda s: re.sub(r'([\\;,:"])', r"\\\1", s)  # noqa: E731
-    return f"WIFI:T:WPA;S:{e(ssid)};P:{e(chiave)};;"
+    return f"WIFI:T:WPA;S:{e(ssid)};P:{e(chiave)};{'H:true;' if nascosta else ''};"
 
 
 CANALI_24 = (1, 6, 11)

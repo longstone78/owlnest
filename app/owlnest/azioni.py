@@ -11,6 +11,7 @@ import ipaddress
 import logging
 import re
 import socket
+import unicodedata
 
 from . import config
 from .sources import OPNsense
@@ -19,7 +20,6 @@ log = logging.getLogger("owlnest.azioni")
 
 ALIAS_BLOCCATI = f"{config.ident_var()}_bloccati"
 DESCR_REGOLA = f"{config.ident()}: dispositivi bloccati (niente Internet, LAN sì)"
-NOME_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 
 
@@ -34,12 +34,36 @@ def valida_mac(mac: str) -> str:
     return mac
 
 
-def valida_nome(nome: str) -> str:
-    """Nome DNS valido per Dnsmasq: lettere, cifre, trattini. Spazi diventano trattini."""
-    nome = re.sub(r"\s+", "-", (nome or "").strip())
-    if not NOME_HOST_RE.match(nome):
-        raise ErroreAzione("Nome non valido: usa lettere, cifre e trattini (max 63), senza trattino all'inizio o alla fine")
+def valida_nome_libero(nome: str) -> str:
+    """Nome mostrato nel pannello: qualsiasi testo stampabile, fino a 63 caratteri."""
+    nome = " ".join((nome or "").split())
+    if not 1 <= len(nome) <= 63 or not nome.isprintable():
+        raise ErroreAzione("Nome: da 1 a 63 caratteri")
     return nome
+
+
+def nome_dns(nome: str, usati: set[str]) -> str:
+    """Nome DNS ricavato dal nome libero ("Tivù sala" -> "Tivu-sala"), con -2, -3 se è già preso."""
+    ascii_ = unicodedata.normalize("NFKD", nome).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^A-Za-z0-9]+", "-", ascii_).strip("-")[:63].rstrip("-")
+    if not base:
+        raise ErroreAzione("Il nome deve contenere almeno una lettera o una cifra")
+    usati = {u.lower() for u in usati}
+    scelto, n = base, 1
+    while scelto.lower() in usati:
+        n += 1
+        scelto = f"{base[:60].rstrip('-')}-{n}"
+    return scelto
+
+
+def nome_host(richiesto: str, hosts: list[dict], mac: str, libero: str) -> str:
+    """Nome DNS da scrivere in Dnsmasq. Cambiare il nome nel pannello non deve rompere chi usa il
+    nome di rete: vale quello chiesto, poi quello che l'host ha già; si ricava solo per un host nuovo."""
+    mio = next((h.get("host") for h in hosts if (h.get("hwaddr") or "").lower() == mac and h.get("host")), "")
+    richiesto = (richiesto or "").strip()
+    if mio and richiesto in ("", mio):
+        return mio
+    return nome_dns(richiesto or libero, {h.get("host") or "" for h in hosts if (h.get("hwaddr") or "").lower() != mac})
 
 
 def valida_ip_lan(ip: str, rete_lan: str) -> str:

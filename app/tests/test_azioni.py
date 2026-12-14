@@ -1,7 +1,7 @@
 import pytest
 
 from owlnest import totp
-from owlnest.azioni import ErroreAzione, valida_ip_lan, valida_mac, valida_nome
+from owlnest.azioni import ErroreAzione, nome_dns, nome_host, valida_ip_lan, valida_mac, valida_nome_libero
 
 RFC = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # "12345678901234567890" in base32 (RFC 6238)
 
@@ -33,12 +33,24 @@ def test_valida_mac():
             valida_mac(m)
 
 
-def test_valida_nome():
-    assert valida_nome("TV sala") == "TV-sala"
-    assert valida_nome("nas01") == "nas01"
-    for n in ("", "-x", "x-", "a" * 64, "tv.sala", "tv<script>"):
+def test_nome_libero_e_nome_dns():
+    assert valida_nome_libero("  Tivù   della sala ") == "Tivù della sala"
+    for n in ("", "   ", "a" * 64, "x\x00y"):
         with pytest.raises(ErroreAzione):
-            valida_nome(n)
+            valida_nome_libero(n)
+    assert nome_dns("Tivù della sala", set()) == "Tivu-della-sala"
+    assert nome_dns("Tivù della sala", {"tivu-della-sala", "Tivu-della-sala-2"}) == "Tivu-della-sala-3"
+    with pytest.raises(ErroreAzione):
+        nome_dns("📺", set())
+
+
+def test_il_nome_di_rete_esistente_resta():
+    hosts = [{"hwaddr": "AA:BB", "host": "nas01"}, {"hwaddr": "cc", "host": "stampante"}]
+    assert nome_host("", hosts, "aa:bb", "NAS di casa") == "nas01"
+    assert nome_host("nas01", hosts, "aa:bb", "NAS di casa") == "nas01"
+    assert nome_host("archivio", hosts, "aa:bb", "NAS di casa") == "archivio"
+    assert nome_host("stampante", hosts, "aa:bb", "x") == "stampante-2"
+    assert nome_host("", hosts, "dd", "NAS di casa") == "NAS-di-casa"
 
 
 def test_valida_ip_lan():

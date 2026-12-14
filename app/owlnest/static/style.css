@@ -156,3 +156,21 @@ html.i18n-attesa body { visibility: hidden; }
 .side .lingue button { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .side .lingue button.on { color: var(--text); font-weight: 600; }
 .scorri { overflow-x: auto; }
+
+/* traffico: blu = scaricati, arancio = inviati (coppia validata per daltonismo, chiaro e scuro) */
+:root { --giu: #257de0; --su: #f47230; }
+@media (prefers-color-scheme: dark) { :root { --giu: #338ced; --su: #e76624; } }
+.legenda { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 4px; font-size: .85rem; }
+.legenda i { display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: middle; }
+.legenda .serie-giu { background: var(--giu); }
+.legenda .serie-su { background: var(--su); }
+.grafico svg { display: block; width: 100%; height: 180px; touch-action: pan-y; }
+.grafico path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.grafico path.serie-giu { stroke: var(--giu); }
+.grafico path.serie-su { stroke: var(--su); }
+.grafico .griglia, .grafico .mira { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.grafico .mira { stroke: var(--muted); }
+.grafico .scala { font-size: .75rem; }
+.asse { display: flex; justify-content: space-between; font-size: .75rem; }
+.scorri.alto { max-height: 260px; overflow-y: auto; }
+#periodi { width: max-content; max-width: 100%; }

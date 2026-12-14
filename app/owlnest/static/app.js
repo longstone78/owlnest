@@ -108,11 +108,11 @@ function disegnaRete() {
     if (filtro === "offline" && x.online) return false;
     if (filtro === "wifi" && x.connessione !== "wifi") return false;
     if (filtro === "lan" && x.connessione !== "lan") return false;
-    return !q || [x.nome, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
+    return !q || [x.nome, x.nome_rete, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
   });
   $("#righe").innerHTML = lista.map((x) => `<tr class="${x.online ? "" : "off"}" data-mac="${esc(x.mac)}">
     <td><span class="dot ${x.online ? "ok" : ""}"></span></td>
-    <td>${esc(x.nome)}${x.bloccato ? `<span class="badge">senza Internet</span>` : ""}${x.profilo?.in_pausa ? `<span class="badge giallo">in pausa</span>` : ""}${x.profilo?.protezione ? `<span class="badge blu">protetto</span>` : ""}<span class="sub show-s mono">${esc(x.ip || "")}</span>${x.ip_fisso ? `<span class="sub">IP fisso</span>` : ""}</td>
+    <td>${esc(x.nome)}${x.bloccato ? `<span class="badge">senza Internet</span>` : ""}${x.profilo?.in_pausa ? `<span class="badge giallo">in pausa</span>` : ""}${x.profilo?.protezione ? `<span class="badge blu">protetto</span>` : ""}${x.profilo?.nome ? `<span class="badge blu">${esc(x.profilo.nome)}</span>` : ""}<span class="sub show-s mono">${esc(x.ip || "")}</span>${x.ip_fisso ? `<span class="sub">IP fisso</span>` : ""}</td>
     <td class="mono hide-s">${esc(x.ip || "—")}</td>
     <td>${connessione(x)}</td>
     <td class="hide-s"><span class="mono">${esc(x.mac)}</span><span class="sub">${esc(x.produttore)}</span></td>
@@ -131,7 +131,7 @@ function disegnaAP() {
       ${a.radio.map((r) => `<div class="radio"><dl><dt>${esc(r.banda)} · canale ${esc(r.canale)}</dt><dd>${esc(r.ssid)}</dd>
         <dt>Client</dt><dd>${r.clienti}</dd><dt>Potenza</dt><dd>${esc(r.txpower)} dBm</dd></dl></div>`).join("")}
       ${a.online ? `<div class="celle-btn"><button class="btn piccolo grigio" data-ap-scan="${esc(a.nome)}">Scansione canali</button>
-        ${ow ? `<button class="btn piccolo ${a.nel_gruppo_wifi ? "grigio" : ""}" data-ap-gruppo="${esc(a.nome)}" data-val="${a.nel_gruppo_wifi ? 0 : 1}">${a.nel_gruppo_wifi ? "Togli dal Wi‑Fi di casa" : "Aggiungi al Wi‑Fi di casa"}</button>` : ""}
+        ${ow ? `<button class="btn piccolo grigio" data-ap-radio="${esc(a.nome)}">Canale e potenza</button>` : ""}
         <button class="btn piccolo rosso" data-ap-riavvia="${esc(a.nome)}">Riavvia</button></div>` : ""}</div>`;
   }).join("") || `<p class="muted">Nessun access point configurato.</p>`;
 }
@@ -156,7 +156,8 @@ function dettaglio(mac) {
     <div class="azioni">
       <div class="card"><h4>Nome e indirizzo IP</h4>
         <form id="f-nome">
-          <label>Nome nella rete<input name="nome" required maxlength="63" value="${esc(/^[A-Za-z0-9-]+$/.test(x.nome) ? x.nome : "")}" placeholder="es. tv-sala"></label>
+          <label>Nome<input name="nome" required maxlength="63" value="${esc(x.nome === x.mac || x.nome === x.produttore ? "" : x.nome)}" placeholder="es. TV della sala"></label>
+          <label>Nome nella rete (DNS)<input name="nome_dns" class="mono" maxlength="63" value="${esc(x.fonti.includes("dnsmasq-host") ? x.nome_rete : "")}" placeholder="ricavato dal nome"></label>
           <label class="riga"><input type="checkbox" name="ip_fisso" ${x.ip_fisso ? "checked" : ""}> Assegna sempre lo stesso IP</label>
           <label>IP fisso<input name="ip" class="mono" value="${esc(x.ip || "")}"></label>
           <button class="btn" type="submit">Salva</button>
@@ -184,9 +185,9 @@ function dettaglio(mac) {
     const f = new FormData(ev.target), b = ev.target.querySelector("button"), m = $("#m-nome");
     b.disabled = true; m.className = "msg"; m.textContent = "Applico su OPNsense…";
     try {
-      await api(`/api/dispositivo/${encodeURIComponent(mac)}/nome`, { method: "POST",
-        body: JSON.stringify({ nome: f.get("nome"), ip_fisso: f.get("ip_fisso") === "on", ip: f.get("ip") }) });
-      m.className = "msg ok"; m.textContent = "Salvato.";
+      const r = await api(`/api/dispositivo/${encodeURIComponent(mac)}/nome`, { method: "POST",
+        body: JSON.stringify({ nome: f.get("nome"), nome_dns: f.get("nome_dns"), ip_fisso: f.get("ip_fisso") === "on", ip: f.get("ip") }) });
+      m.className = "msg ok"; m.textContent = `Salvato. Nome nella rete: ${r.nome_dns}`; ev.target.elements.nome_dns.value = r.nome_dns;
       await aggiorna();
     } catch (e) { m.className = "msg err"; m.textContent = e.message; }
     b.disabled = false;
@@ -234,6 +235,9 @@ function pagina() {
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
+  if (p === "eventi") disegnaEventi();
+  if (p === "panoramica") disegnaTraffico();
+  if (p === "profili") disegnaProfili();
   if (p === "ap") { disegnaWifi(); disegnaOspiti(); disegnaReti(); }
   if (p === "vpn") disegnaVPN();
   if (p === "sistema") disegnaSistema();
@@ -530,30 +534,13 @@ async function disegnaWifi() {
       || `<dt>Access point</dt><dd>nessuno nel gruppo</dd>`}</dl>
     ${r.qr ? `<p class="muted nota">Per collegare un telefono: inquadrare il QR con la fotocamera.</p>
       <img class="qr piccolo" alt="QR per collegarsi al Wi‑Fi" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}
-    <p class="muted nota">Roaming veloce attivo (802.11r/k/v + usteer): i dispositivi passano da un AP all'altro senza perdere la connessione.</p>`;
+    ${r.sicurezza === "wpa2" ? `<p class="muted nota">Roaming veloce attivo (802.11r/k/v + usteer): i dispositivi passano da un AP all'altro senza perdere la connessione.</p>` : ""}`;
   $("#pw-mostra").onclick = (ev) => {
     const t = $("#pw-testo"), vis = t.textContent !== "••••••••";
     t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
   };
-  const f = $("#f-wifi");
-  if (!f.ssid.value) f.ssid.value = r.ssid;
   if (r.membri.some((m) => m.config === "modified")) setTimeout(() => location.hash === "#ap" && disegnaWifi(), 15000);
 }
-
-$("#f-wifi").onsubmit = async (ev) => {
-  ev.preventDefault();
-  const f = new FormData(ev.target), b = ev.target.querySelector("button");
-  const cambia = f.get("chiave") ? " e la password" : "";
-  if (!confirm(cambia ? "Cambio il nome e la password della rete su tutti gli access point del gruppo? I dispositivi collegati dovranno ricollegarsi."
-    : "Cambio il nome della rete su tutti gli access point del gruppo? I dispositivi collegati dovranno ricollegarsi.")) return;
-  b.disabled = true; msg("#m-wifi", "Invio a OpenWISP…");
-  try {
-    await api("/api/wifi", { method: "POST", body: JSON.stringify({ ssid: f.get("ssid"), chiave: f.get("chiave") }) });
-    msg("#m-wifi", "Salvato: gli access point la applicano entro circa 2 minuti.", "ok"); ev.target.chiave.value = "";
-    disegnaWifi();
-  } catch (e) { msg("#m-wifi", e.message, "err"); }
-  b.disabled = false;
-};
 
 async function scansione(nome, b) {
   b.disabled = true;
@@ -586,6 +573,80 @@ document.addEventListener("click", async (ev) => {
   }
 });
 
+async function disegnaRadio(nome) {
+  const box = $("#scansione"), titolo = `<h4>Canale e potenza · ${esc(nomeAP(nome))}</h4>`;
+  box.innerHTML = `<div class="card stretta">${titolo}<p class="muted">Carico…</p></div>`;
+  let r;
+  try { r = await api(`/api/wifi/ap/${encodeURIComponent(nome)}/radio`); } catch (e) { box.innerHTML = `<div class="card stretta">${titolo}<p class="err">${esc(e.message)}</p></div>`; return; }
+  const scelta = (radio, campo, etichetta, valori, x) => `<label>${etichetta}<select data-radio="${esc(radio)}" data-campo="${campo}">
+    <option value="">non gestito</option>${valori.map((v) => `<option value="${esc(v)}" ${String(x.scelta[campo]) === String(v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`;
+  box.innerHTML = `<div class="card stretta">${titolo}<form id="f-radio">
+    ${Object.entries(r.radio).map(([k, x]) => `<p><b>${esc(x.banda === "2g" ? "2,4 GHz" : x.banda === "5g" ? "5 GHz" : x.banda)}</b>
+      <span class="sub mono">${esc(`${k} · ${x.attuale.channel} · ${x.attuale.htmode}`)}</span></p>
+      ${scelta(k, "channel", "Canale", ["auto", ...x.canali], x)}
+      ${scelta(k, "htmode", "Larghezza", x.larghezze, x)}
+      ${scelta(k, "txpower", "Potenza (dBm)", [5, 8, 11, 14, 17, 20, 23], x)}`).join("")}
+    <button class="btn" type="submit">Applica</button>
+    <p class="muted nota">"Non gestito" lascia il valore dell'access point. Il Wi‑Fi di questo AP si riavvia per qualche secondo.</p>
+    <p class="msg" id="m-radio"></p></form></div>`;
+  $("#f-radio").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const radio = {};
+    ev.target.querySelectorAll("[data-radio]").forEach((s) => { (radio[s.dataset.radio] ||= {})[s.dataset.campo] = s.value; });
+    msg("#m-radio", "Invio a OpenWISP…");
+    try { await api(`/api/wifi/ap/${encodeURIComponent(nome)}/radio`, { method: "POST", body: JSON.stringify({ radio }) }); msg("#m-radio", "Salvato: gli access point la applicano entro circa 2 minuti.", "ok"); }
+    catch (e) { msg("#m-radio", e.message, "err"); }
+  };
+}
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-ap-radio]");
+  if (b) disegnaRadio(b.dataset.apRadio);
+});
+
+async function disegnaEventi() {
+  let e;
+  try { e = (await api("/api/eventi")).eventi; } catch (x) { $("#eventi").innerHTML = `<tr><td colspan="3" class="err">${esc(x.message)}</td></tr>`; return; }
+  $("#eventi").innerHTML = e.map((v) => `<tr><td>${esc(new Date(v.ts * 1000).toLocaleString(window.LOCALE, { dateStyle: "short", timeStyle: "short" }))}</td>
+    <td>${v.tipo === "avviso" ? esc(v.testo) : `<b>${esc(v.dispositivo)}</b> <span>${v.tipo === "collegato" ? "si è collegato" : "si è scollegato"}</span>`}</td>
+    <td class="hide-s">${v.tipo === "avviso" ? "" : `${esc(v.ssid)}<span class="sub">${esc(v.ap)}</span>`}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="muted">Nessun evento.</td></tr>`;
+}
+
+// grafico del traffico WAN: due serie sulla stessa scala, valore esatto passando sopra, tabella sotto
+let periodo = "24h";
+async function disegnaTraffico() {
+  const box = $("#traffico");
+  let punti;
+  try { punti = (await api(`/api/traffico?periodo=${periodo}`)).punti; } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (punti.length < 2) { box.innerHTML = `<p class="muted">Ancora nessun dato.</p>`; return; }
+  const W = 800, H = 180, max = Math.max(1, ...punti.flatMap((p) => [p[1] || 0, p[2] || 0]));
+  const x = (i) => (i * W) / (punti.length - 1), y = (v) => H - 4 - (v / max) * (H - 12);
+  const linea = (k, classe) => `<path class="${classe}" d="${punti.map((p, i) => p[k] == null ? "" : `${i && punti[i - 1][k] != null ? "L" : "M"}${x(i).toFixed(1)},${y(p[k]).toFixed(1)}`).join("")}"/>`;
+  const ora = (t) => new Date(t).toLocaleString(window.LOCALE, periodo === "24h" ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", hour: "2-digit" });
+  box.innerHTML = `<div class="grafico"><span class="scala muted">${esc(bps(max))}</span>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Traffico Internet">
+      ${[4, H / 2, H - 4].map((g) => `<line class="griglia" x1="0" x2="${W}" y1="${g}" y2="${g}"/>`).join("")}
+      ${linea(1, "serie-giu")}${linea(2, "serie-su")}<line class="mira" y1="0" y2="${H}" x1="-9" x2="-9"/></svg>
+    <div class="asse muted"><span>${esc(ora(punti[0][0]))}</span><span>${esc(ora(punti[punti.length - 1][0]))}</span></div></div>`;
+  const svg = box.querySelector("svg"), mira = box.querySelector(".mira"), testo = $("#traffico-punto");
+  svg.onpointermove = (ev) => {
+    const r = svg.getBoundingClientRect();
+    const i = Math.max(0, Math.min(punti.length - 1, Math.round(((ev.clientX - r.left) / r.width) * (punti.length - 1))));
+    mira.setAttribute("x1", x(i)); mira.setAttribute("x2", x(i));
+    testo.textContent = `${ora(punti[i][0])} · ↓ ${bps(punti[i][1])} · ↑ ${bps(punti[i][2])}`;
+  };
+  svg.onpointerleave = () => { mira.setAttribute("x1", -9); mira.setAttribute("x2", -9); testo.textContent = ""; };
+  $("#traffico-tabella").innerHTML = punti.slice().reverse().map((p) => `<tr><td>${esc(ora(p[0]))}</td><td>${esc(bps(p[1]))}</td><td>${esc(bps(p[2]))}</td></tr>`).join("");
+}
+$("#periodi").onclick = (ev) => {
+  const b = ev.target.closest("[data-periodo]");
+  if (!b) return;
+  periodo = b.dataset.periodo;
+  document.querySelectorAll("#periodi button").forEach((x) => x.classList.toggle("on", x === b));
+  disegnaTraffico();
+};
+
 // --- fase 4: orari, protezione, rete ospiti, nuovi AP ------------------------
 const GIORNI = ["L", "M", "M", "G", "V", "S", "D"];
 const POPOLARI = ["tiktok", "instagram", "youtube", "facebook", "snapchat", "whatsapp", "telegram", "discord", "twitch",
@@ -599,45 +660,95 @@ function rigaFascia(f = { giorni: [0, 1, 2, 3, 4], da: "21:30", a: "07:00" }) {
     <button type="button" class="link togli">togli</button></div></div>`;
 }
 
+const serviziNoti = async () => (servizi ||= await api("/api/adguard/servizi").then((r) => r.servizi).catch(() => null)) || [];
+
+// campi protezione/servizi/orari, usati dal dispositivo e dai profili; restituisce chi ne legge i valori
+function editorRegole(box, p, noti) {
+  const cb = (x) => `<label><input type="checkbox" value="${esc(x.id)}" ${p.servizi.includes(x.id) ? "checked" : ""}>${esc(x.nome)}</label>`;
+  box.innerHTML = `<label class="riga"><input type="checkbox" class="pr-prot" ${p.protezione ? "checked" : ""}> Protezione bambini: blocca siti per adulti e pericolosi, ricerca sicura (Google, YouTube…)</label>
+    <div><b>App e siti bloccati</b> <button type="button" class="link pr-tutti">mostra tutti</button>
+      <div class="servizi">${noti.filter((x) => POPOLARI.includes(x.id) || p.servizi.includes(x.id)).map(cb).join("")}</div></div>
+    <div><b>Orari senza Internet</b><div class="modulo pr-fasce">${p.orari.map(rigaFascia).join("")}</div>
+      <button type="button" class="link pr-aggiungi">+ aggiungi fascia</button></div>`;
+  const $$ = (s) => [...box.querySelectorAll(s)];
+  box.querySelector(".pr-tutti").onclick = (ev) => {
+    p.servizi = $$(".servizi input:checked").map((i) => i.value);
+    box.querySelector(".servizi").innerHTML = noti.map(cb).join(""); ev.target.remove();
+  };
+  box.querySelector(".pr-aggiungi").onclick = () => box.querySelector(".pr-fasce").insertAdjacentHTML("beforeend", rigaFascia());
+  box.querySelector(".pr-fasce").onclick = (ev) => { if (ev.target.classList.contains("togli")) ev.target.closest(".fascia").remove(); };
+  return () => ({
+    protezione: box.querySelector(".pr-prot").checked,
+    servizi: $$(".servizi input:checked").map((i) => i.value),
+    orari: $$(".fascia").map((f) => ({ giorni: [...f.querySelectorAll(".giorni input:checked")].map((i) => +i.value),
+      da: f.querySelector(".da").value, a: f.querySelector(".a").value })),
+  });
+}
+
 async function caricaProfilo(mac) {
   const box = $("#profilo");
-  let p;
-  try {
-    [p, servizi] = await Promise.all([api(`/api/dispositivo/${encodeURIComponent(mac)}/profilo`),
-      servizi ? Promise.resolve(servizi) : api("/api/adguard/servizi").then((r) => r.servizi).catch(() => [])]);
-  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  const pop = servizi.filter((x) => POPOLARI.includes(x.id) || p.servizi.includes(x.id));
-  const cb = (x) => `<label><input type="checkbox" value="${esc(x.id)}" ${p.servizi.includes(x.id) ? "checked" : ""}>${esc(x.nome)}</label>`;
+  let p, noti;
+  try { [p, noti] = await Promise.all([api(`/api/dispositivo/${encodeURIComponent(mac)}/profilo`), serviziNoti()]); }
+  catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   box.innerHTML = `${p.in_pausa ? `<p class="avviso">Adesso è in pausa: niente Internet fino alla fine della fascia.</p>` : ""}
-    <label class="riga"><input type="checkbox" id="pr-prot" ${p.protezione ? "checked" : ""}> Protezione bambini: blocca siti per adulti e pericolosi, ricerca sicura (Google, YouTube…)</label>
-    <div><b>App e siti bloccati</b> <button type="button" class="link" id="pr-tutti">mostra tutti</button>
-      <div class="servizi" id="pr-servizi">${pop.map(cb).join("")}</div></div>
-    <div><b>Orari senza Internet</b><div class="modulo" id="pr-fasce">${p.orari.map(rigaFascia).join("")}</div>
-      <button type="button" class="link" id="pr-aggiungi">+ aggiungi fascia</button></div>
+    <label>Profilo<select id="pr-modello"><option value="">Regole solo per questo dispositivo</option>
+      ${p.modelli.map((m) => `<option value="${m.id}" ${p.modello === m.id ? "selected" : ""}>${esc(m.nome)}</option>`).join("")}</select></label>
+    <div class="modulo" id="pr-regole"></div>
     <button class="btn" id="pr-salva">Salva</button>
     <p class="muted nota">Protezione e blocchi passano da AdGuard (DNS di casa); gli orari li applica owlnest bloccando Internet come il pulsante qui sopra. Un dispositivo che usa un DNS suo (DoH, VPN) aggira la protezione, non gli orari.</p>
     <p class="msg" id="m-profilo"></p>`;
-  $("#pr-tutti").onclick = (ev) => {
-    const scelti = [...document.querySelectorAll("#pr-servizi input:checked")].map((i) => i.value);
-    p.servizi = scelti; $("#pr-servizi").innerHTML = servizi.map(cb).join(""); ev.target.remove();
-  };
-  $("#pr-aggiungi").onclick = () => $("#pr-fasce").insertAdjacentHTML("beforeend", rigaFascia());
-  $("#pr-fasce").onclick = (ev) => { if (ev.target.classList.contains("togli")) ev.target.closest(".fascia").remove(); };
+  const leggi = editorRegole($("#pr-regole"), p, noti), sel = $("#pr-modello");
+  (sel.onchange = () => { $("#pr-regole").hidden = !!sel.value; })();
   $("#pr-salva").onclick = async (ev) => {
-    const orari = [...document.querySelectorAll("#pr-fasce .fascia")].map((f) => ({
-      giorni: [...f.querySelectorAll(".giorni input:checked")].map((i) => +i.value),
-      da: f.querySelector(".da").value, a: f.querySelector(".a").value }));
-    const corpo = { protezione: $("#pr-prot").checked, orari,
-      servizi: [...document.querySelectorAll("#pr-servizi input:checked")].map((i) => i.value) };
     ev.target.disabled = true; msg("#m-profilo", "Applico…");
     try {
-      const r = await api(`/api/dispositivo/${encodeURIComponent(mac)}/profilo`, { method: "POST", body: JSON.stringify(corpo) });
+      const r = await api(`/api/dispositivo/${encodeURIComponent(mac)}/profilo`, { method: "POST",
+        body: JSON.stringify(sel.value ? { modello: sel.value } : leggi()) });
       msg("#m-profilo", r.in_pausa ? "Salvato. È in una fascia senza Internet: bloccato adesso." : "Salvato.", "ok");
       aggiorna();
     } catch (e) { msg("#m-profilo", e.message, "err"); }
     ev.target.disabled = false;
   };
 }
+
+let profili = [], leggiProfilo = null;
+
+async function disegnaProfili() {
+  try { profili = (await api("/api/profili")).profili; } catch (e) { $("#profili").innerHTML = `<tr><td colspan="4" class="err">${esc(e.message)}</td></tr>`; return; }
+  $("#profili").innerHTML = profili.map((m) => `<tr><td>${esc(m.nome)}</td>
+    <td>${m.protezione ? `<span class="badge blu">protetto</span>` : ""}<span class="sub">${esc([m.servizi.join(", "), m.orari_testo].filter(Boolean).join(" · ") || "—")}</span></td>
+    <td>${esc(m.dispositivi.join(", ") || "—")}</td>
+    <td><div class="celle-btn"><button class="btn piccolo grigio" data-prof-mod="${m.id}">Modifica</button><button class="btn piccolo rosso" data-prof-del="${m.id}">Elimina</button></div></td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">Nessun profilo. Creane uno, poi assegnalo dalla scheda di un dispositivo.</td></tr>`;
+}
+
+async function modificaProfilo(id) {
+  const m = profili.find((x) => String(x.id) === id) || { id: "", nome: "", protezione: false, servizi: [], orari: [] };
+  const noti = await serviziNoti(), f = $("#f-profilo");
+  f.elements.id.value = m.id; f.elements.nome.value = m.nome;
+  leggiProfilo = editorRegole($("#profilo-regole"), { ...m, servizi: [...m.servizi] }, noti);
+  msg("#m-profili", ""); $("#profilo-modulo").hidden = false; f.elements.nome.focus();
+}
+
+$("#b-nuovo-profilo").onclick = () => modificaProfilo("");
+$("#f-profilo").onreset = () => { $("#profilo-modulo").hidden = true; };
+$("#f-profilo").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, b = f.querySelector("[type=submit]");
+  b.disabled = true; msg("#m-profili", "Applico…");
+  try {
+    await api("/api/profili", { method: "POST", body: JSON.stringify({ id: f.elements.id.value, nome: f.elements.nome.value, ...leggiProfilo() }) });
+    f.reset(); disegnaProfili(); aggiorna();
+  } catch (e) { msg("#m-profili", e.message, "err"); }
+  b.disabled = false;
+};
+$("#profili").onclick = async (ev) => {
+  const m = ev.target.closest("[data-prof-mod]"), d = ev.target.closest("[data-prof-del]");
+  if (m) return modificaProfilo(m.dataset.profMod);
+  if (!d || !confirm("Elimino questo profilo?")) return;
+  try { await api(`/api/profili/${d.dataset.profDel}/elimina`, { method: "POST", body: "{}" }); } catch (e) { alert(e.message); }
+  disegnaProfili();
+};
 
 async function disegnaOspiti() {
   let r;
@@ -650,21 +761,7 @@ async function disegnaOspiti() {
     const t = $("#po-testo"), vis = t.textContent !== "••••••••";
     t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
   };
-  const f = $("#f-ospiti");
-  if (!f.ssid.value) { f.ssid.value = r.ssid; f.attiva.checked = r.attiva; }
 }
-
-$("#f-ospiti").onsubmit = async (ev) => {
-  ev.preventDefault();
-  const f = new FormData(ev.target), b = ev.target.querySelector("button");
-  b.disabled = true; msg("#m-ospiti", "Invio a OpenWISP…");
-  try {
-    await api("/api/ospiti", { method: "POST", body: JSON.stringify({ attiva: f.get("attiva") === "on", ssid: f.get("ssid"), chiave: f.get("chiave") }) });
-    msg("#m-ospiti", "Salvato: gli access point la applicano entro circa 2 minuti.", "ok"); ev.target.chiave.value = "";
-    disegnaOspiti(); disegnaWifi();
-  } catch (e) { msg("#m-ospiti", e.message, "err"); }
-  b.disabled = false;
-};
 
 $("#b-nuovo-ap").onclick = async (ev) => {
   ev.target.disabled = true;
@@ -674,7 +771,7 @@ $("#b-nuovo-ap").onclick = async (ev) => {
     box.innerHTML = `<p>Collegati in SSH al nuovo access point come root e incolla:</p>
       <pre class="conf" id="cmd-ap">${esc(r.comando)}</pre>
       <button class="btn grigio" type="button" id="b-copia-ap">Copia</button>
-      <p class="muted nota">Il comando scarica lo script, ne controlla l'impronta e lo esegue. Vale ${r.valido_minuti} minuti. Quando ha finito l'AP compare qui sopra; poi usa "Aggiungi al Wi‑Fi di casa".</p>`;
+      <p class="muted nota">Il comando scarica lo script, ne controlla l'impronta e lo esegue. Vale ${r.valido_minuti} minuti. Quando ha finito l'AP compare qui sopra; poi spuntalo nella riga della rete di casa.</p>`;
     box.hidden = false;
     $("#b-copia-ap").onclick = () => navigator.clipboard?.writeText(r.comando);
   } catch (e) { alert(e.message); }
@@ -685,49 +782,77 @@ let reti = null;
 
 async function disegnaReti() {
   try { reti = await api("/api/reti"); } catch (e) { $("#reti").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  if (!reti.ap.length) { $("#reti").innerHTML = `<p class="muted">Nessun access point registrato in OpenWISP.</p>`; return; }
-  const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span></td><td>—</td>
-    ${reti.ap.map((a) => `<td><input type="checkbox" disabled ${f.ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}<td></td></tr>`).join("");
+  const casa = reti.fisse.find((f) => f.tipo === "casa");
+  const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>
+    ${reti.ap.map((a) => `<td><input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" ${f.tipo === "casa" ? `data-casa="${esc(a.nome)}"` : "disabled"} ${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}
+    <td><button class="btn piccolo grigio" data-rete-mod="${f.tipo}">Modifica</button></td></tr>`).join("");
   const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan}</td>
     ${reti.ap.map((a) => `<td><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${a.reti.includes(r.id) ? "checked" : ""} ${a.config ? "" : "disabled"}></td>`).join("")}
-    <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
+    <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
   $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
     ${reti.ap.map((a) => `<th>${esc(nomeAP(a.nome))}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
     <tbody>${fisse}${righe}</tbody></table></div>`;
   if (reti.ap.some((a) => a.config === "modified")) setTimeout(() => location.hash === "#ap" && disegnaReti(), 15000);
 }
 
+// un solo modulo per le tre specie di rete: casa, ospiti, VLAN
+async function modificaRete(tipo, id) {
+  const f = $("#f-reti");
+  let r = { ssid: "", sicurezza: "wpa2", banda: "", nascosta: false, isola: true };
+  try {
+    if (tipo === "casa") r = await api("/api/wifi");
+    else if (tipo === "ospiti") r = await api("/api/ospiti");
+    else if (id) r = reti.reti.find((x) => x.id === id);
+  } catch (e) { alert(e.message); return; }
+  f.reset();
+  f.elements.tipo.value = tipo; f.elements.id.value = id || "";
+  for (const k of ["ssid", "sicurezza", "banda"]) f.elements[k].value = r[k] ?? "";
+  f.elements.vlan.value = r.vlan || "";
+  f.nascosta.checked = !!r.nascosta; f.isola.checked = !!r.isola; f.attiva.checked = !!r.attiva;
+  f.elements.vlan.required = tipo === "vlan";
+  f.querySelectorAll("[data-solo]").forEach((x) => { x.hidden = x.dataset.solo !== tipo; });
+  $("#rete-titolo").textContent = tipo === "casa" ? "Rete di casa" : tipo === "ospiti" ? "Rete ospiti" : id ? "Modifica la rete su VLAN" : "Nuova rete su VLAN";
+  msg("#m-reti", ""); $("#rete-modulo").hidden = false; f.elements.ssid.focus();
+}
+
+$("#b-nuova-rete").onclick = () => modificaRete("vlan");
+
 $("#reti").onchange = async (ev) => {
-  const c = ev.target.closest("[data-rete]");
+  const c = ev.target.closest("[data-rete], [data-casa]");
   if (!c) return;
+  const nome = c.dataset.casa;
+  if (nome && !confirm(c.checked ? `Aggiungo ${nomeAP(nome)} al Wi‑Fi di casa? Riceverà la rete principale (e quella ospiti se accesa) tramite OpenWISP. Serve che radio0 sia 2,4 GHz e radio1 5 GHz.`
+    : `Tolgo ${nomeAP(nome)} dal Wi‑Fi di casa? OpenWISP gli toglierà le reti di owlnest.`)) { c.checked = !c.checked; return; }
   c.disabled = true;
-  try { await api(`/api/reti/${encodeURIComponent(c.dataset.rete)}/ap/${encodeURIComponent(c.dataset.ap)}`, { method: "POST", body: JSON.stringify({ acceso: c.checked }) }); }
-  catch (e) { alert(e.message); }
-  disegnaReti();
+  try {
+    if (nome) await api(`/api/ap/${encodeURIComponent(nome)}/gruppo`, { method: "POST", body: JSON.stringify({ wifi: c.checked }) });
+    else await api(`/api/reti/${encodeURIComponent(c.dataset.rete)}/ap/${encodeURIComponent(c.dataset.ap)}`, { method: "POST", body: JSON.stringify({ acceso: c.checked }) });
+  } catch (e) { alert(e.message); }
+  disegnaReti(); disegnaWifi();
 };
 
 $("#reti").onclick = async (ev) => {
   const m = ev.target.closest("[data-rete-mod]"), d = ev.target.closest("[data-rete-del]");
-  if (m) {
-    const r = reti.reti.find((x) => x.id === m.dataset.reteMod), f = $("#f-reti");
-    f.elements.id.value = r.id; f.ssid.value = r.ssid; f.vlan.value = r.vlan; f.isola.checked = r.isola; f.ssid.focus();
-    return;
-  }
+  if (m) return modificaRete(m.dataset.reteMod, m.dataset.id);
   if (!d || !confirm("Elimino questa rete? Prima deve essere tolta da tutti gli access point.")) return;
   try { await api(`/api/reti/${encodeURIComponent(d.dataset.reteDel)}/elimina`, { method: "POST", body: "{}" }); } catch (e) { alert(e.message); }
   disegnaReti();
 };
 
-$("#f-reti").onreset = (ev) => { ev.target.elements.id.value = ""; msg("#m-reti", ""); };
+$("#f-reti").onreset = () => { $("#rete-modulo").hidden = true; };
 
 $("#f-reti").onsubmit = async (ev) => {
   ev.preventDefault();
-  const f = new FormData(ev.target), id = f.get("id"), b = ev.target.querySelector("[type=submit]");
+  const f = new FormData(ev.target), tipo = f.get("tipo"), id = f.get("id"), b = ev.target.querySelector("[type=submit]");
+  const corpo = { ssid: f.get("ssid"), chiave: f.get("chiave"), sicurezza: f.get("sicurezza"), banda: f.get("banda"), nascosta: f.get("nascosta") === "on" };
+  if (tipo === "casa" && !confirm("Applico le modifiche alla rete di casa su tutti gli access point del gruppo? I dispositivi collegati potrebbero doversi ricollegare.")) return;
+  if (tipo === "ospiti") corpo.attiva = f.get("attiva") === "on";
+  if (tipo === "vlan") Object.assign(corpo, { vlan: f.get("vlan"), isola: f.get("isola") === "on" });
   b.disabled = true; msg("#m-reti", "Invio a OpenWISP…");
   try {
-    await api(id ? `/api/reti/${encodeURIComponent(id)}` : "/api/reti", { method: "POST",
-      body: JSON.stringify({ ssid: f.get("ssid"), vlan: f.get("vlan"), chiave: f.get("chiave"), isola: f.get("isola") === "on" }) });
-    ev.target.reset(); msg("#m-reti", "Rete salvata.", "ok"); disegnaReti();
+    await api(tipo === "casa" ? "/api/wifi" : tipo === "ospiti" ? "/api/ospiti" : id ? `/api/reti/${encodeURIComponent(id)}` : "/api/reti", { method: "POST", body: JSON.stringify(corpo) });
+    msg("#m-reti", "Salvato: gli access point la applicano entro circa 2 minuti.", "ok"); ev.target.elements.chiave.value = "";
+    disegnaReti(); disegnaWifi(); disegnaOspiti();
   } catch (e) { msg("#m-reti", e.message, "err"); }
   b.disabled = false;
 };
@@ -739,17 +864,6 @@ document.addEventListener("click", async (ev) => {
   if (etichetta === null) return;
   try { await api(`/api/ap/${encodeURIComponent(nome)}/rinomina`, { method: "POST", body: JSON.stringify({ etichetta }) }); await aggiorna(); }
   catch (e) { alert(e.message); }
-});
-
-document.addEventListener("click", async (ev) => {
-  const g = ev.target.closest("[data-ap-gruppo]");
-  if (!g) return;
-  const dentro = g.dataset.val === "1", nome = g.dataset.apGruppo;
-  if (!confirm(dentro ? `Aggiungo ${nomeAP(nome)} al Wi‑Fi di casa? Riceverà la rete principale (e quella ospiti se accesa) tramite OpenWISP. Serve che radio0 sia 2,4 GHz e radio1 5 GHz.`
-    : `Tolgo ${nomeAP(nome)} dal Wi‑Fi di casa? OpenWISP gli toglierà le reti di owlnest.`)) return;
-  g.disabled = true;
-  try { await api(`/api/ap/${encodeURIComponent(nome)}/gruppo`, { method: "POST", body: JSON.stringify({ wifi: dentro }) }); await aggiorna(); }
-  catch (e) { alert(e.message); g.disabled = false; }
 });
 
 function avvia() {

@@ -27,9 +27,16 @@ class Registro:
               servizi TEXT NOT NULL DEFAULT '[]', orari TEXT NOT NULL DEFAULT '[]', aggiornato REAL);
             CREATE TABLE IF NOT EXISTS ap_aggiunti (
               nome TEXT PRIMARY KEY, url TEXT NOT NULL, aggiunto REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS modelli (
+              id INTEGER PRIMARY KEY, nome TEXT NOT NULL, protezione INTEGER NOT NULL DEFAULT 0,
+              servizi TEXT NOT NULL DEFAULT '[]', orari TEXT NOT NULL DEFAULT '[]');
+            CREATE TABLE IF NOT EXISTS nomi (
+              mac TEXT PRIMARY KEY, nome TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ap_nomi (
               nome TEXT PRIMARY KEY, etichetta TEXT NOT NULL);
         """)
+        if "modello" not in [r[1] for r in self.db.execute("PRAGMA table_info(profili)")]:
+            self.db.execute("ALTER TABLE profili ADD COLUMN modello INTEGER")
         self.db.commit()
 
     def annota(self, *, utente: str, ip: str, azione: str, oggetto: str, dettagli: dict, esito: str,
@@ -55,17 +62,52 @@ class Registro:
         self.db.execute("DELETE FROM bloccati WHERE mac = ?", (mac,))
         self.db.commit()
 
+    # --- nomi liberi dei dispositivi ---
+    def nomi(self) -> dict[str, str]:
+        return dict(self.db.execute("SELECT mac, nome FROM nomi"))
+
+    def imposta_nome(self, mac: str, nome: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO nomi (mac, nome) VALUES (?,?)", (mac, nome))
+        self.db.commit()
+
     # --- profili di accesso (fase 4) ---
     def profili(self) -> dict[str, dict]:
-        return {r[0]: {"nome": r[1], "protezione": bool(r[2]), "servizi": json.loads(r[3]), "orari": json.loads(r[4])}
-                for r in self.db.execute("SELECT mac, nome, protezione, servizi, orari FROM profili")}
+        """Regole in vigore per MAC: quelle del profilo assegnato (modello), se c'è, altrimenti le sue."""
+        modelli = self.modelli()
+        out = {}
+        for mac, nome, prot, servizi, orari, mid in self.db.execute(
+                "SELECT mac, nome, protezione, servizi, orari, modello FROM profili"):
+            m = modelli.get(mid)
+            out[mac] = {"nome": nome, "protezione": bool(prot), "servizi": json.loads(servizi), "orari": json.loads(orari),
+                        "modello": None, "modello_nome": None}
+            if m:
+                out[mac].update(protezione=m["protezione"], servizi=m["servizi"], orari=m["orari"], modello=mid,
+                                modello_nome=m["nome"])
+        return out
 
-    def salva_profilo(self, mac: str, nome: str, protezione: bool, servizi: list[str], orari: list[dict]) -> None:
-        if not protezione and not servizi and not orari:
+    def salva_profilo(self, mac: str, nome: str, protezione: bool, servizi: list[str], orari: list[dict],
+                      modello: int | None = None) -> None:
+        if not (protezione or servizi or orari or modello):
             self.db.execute("DELETE FROM profili WHERE mac = ?", (mac,))
         else:
-            self.db.execute("INSERT OR REPLACE INTO profili (mac, nome, protezione, servizi, orari, aggiornato) VALUES (?,?,?,?,?,?)",
-                            (mac, nome, int(protezione), json.dumps(servizi), json.dumps(orari), time.time()))
+            self.db.execute("INSERT OR REPLACE INTO profili (mac, nome, protezione, servizi, orari, aggiornato, modello) "
+                            "VALUES (?,?,?,?,?,?,?)",
+                            (mac, nome, int(protezione), json.dumps(servizi), json.dumps(orari), time.time(), modello))
+        self.db.commit()
+
+    # --- profili riutilizzabili ---
+    def modelli(self) -> dict[int, dict]:
+        return {r[0]: {"nome": r[1], "protezione": bool(r[2]), "servizi": json.loads(r[3]), "orari": json.loads(r[4])}
+                for r in self.db.execute("SELECT id, nome, protezione, servizi, orari FROM modelli ORDER BY nome")}
+
+    def salva_modello(self, mid: int | None, nome: str, protezione: bool, servizi: list[str], orari: list[dict]) -> int:
+        cur = self.db.execute("INSERT OR REPLACE INTO modelli (id, nome, protezione, servizi, orari) VALUES (?,?,?,?,?)",
+                              (mid, nome, int(protezione), json.dumps(servizi), json.dumps(orari)))
+        self.db.commit()
+        return cur.lastrowid
+
+    def elimina_modello(self, mid: int) -> None:
+        self.db.execute("DELETE FROM modelli WHERE id = ?", (mid,))
         self.db.commit()
 
     # --- access point aggiunti dal pannello (fase 4) ---
