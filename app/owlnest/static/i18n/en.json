@@ -688,5 +688,17 @@
  "L'access point fa solo da ponte sulla VLAN: La VLAN si crea nella pagina VLAN o sul router, e le porte degli switch vanno taggate. Poi spunta gli access point qui sopra.": "The access point only bridges the VLAN: create the VLAN on the VLAN page or on the router, and tag the switch ports. Then tick the access points above.",
  "Ricorda questo browser: per 30 giorni non chiedere il codice all'accesso": "Remember this browser: no code at sign-in for 30 days",
  "browser ricordati dimenticati": "remembered browsers forgotten",
- "commento VLAN": "VLAN comment"
+ "commento VLAN": "VLAN comment",
+ "configurata sull'access point": "configured on the access point",
+ "Importa in owlnest": "Import into owlnest",
+ "Questa rete è collegata a una rete propria dell'access point, non alla LAN: non si può propagare": "This network is attached to the access point's own network, not to the LAN: it cannot be propagated",
+ "Questo access point non è raggiungibile dalla VLAN: non fa da ponte sulla LAN del router": "The VLAN cannot reach this access point: it does not bridge onto the router's LAN",
+ "Questo access point trasmette già questa rete dalla sua configurazione": "This access point already broadcasts this network from its own configuration",
+ "Rete non trovata sugli access point": "Network not found on the access points",
+ "Rete non trovata sull'access point": "Network not found on the access point",
+ "Si importano solo reti con password WPA2 o WPA3": "Only networks with a WPA2 or WPA3 password can be imported",
+ "già sull'access point": "already on the access point",
+ "importa rete Wi‑Fi": "import Wi‑Fi network",
+ "non raggiungibile dalla VLAN": "not reachable by the VLAN",
+ "sulla LAN": "on the LAN"
 }

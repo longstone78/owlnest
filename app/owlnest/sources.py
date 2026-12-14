@@ -1,6 +1,7 @@
 """Client per OPNsense, ubus degli AP OpenWrt e OpenWISP. Solo lettura."""
 from __future__ import annotations
 
+import ipaddress
 import logging
 
 import httpx
@@ -145,6 +146,16 @@ class UbusAP:
         """True se br-lan.<vlan> funziona: la LAN è br-lan, senza filtro VLAN sul ponte (sezioni bridge-vlan)."""
         v = (await self.call("uci", "get", {"config": "network"})).get("values") or {}
         return (v.get("lan") or {}).get("device") == "br-lan" and not any(x.get(".type") == "bridge-vlan" for x in v.values())
+
+    async def vede_vlan(self, rete_lan: str) -> bool:
+        """True se l'AP fa da ponte sulla LAN del router: solo così una rete su br-lan(.vlan) arriva a destinazione."""
+        if not await self.lan_semplice():
+            return False
+        rete = ipaddress.ip_network(rete_lan, strict=False)
+        for i in (await self.call("network.interface", "dump")).get("interface", []):
+            if i.get("interface") == "lan":
+                return any(ipaddress.ip_address(a["address"]) in rete for a in i.get("ipv4-address", []))
+        return False
 
     async def riavvia(self) -> None:
         await self.call("system", "reboot")

@@ -895,12 +895,14 @@ async function disegnaReti() {
   const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>
     ${reti.ap.map((a) => `<td><input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" ${f.tipo === "casa" ? `data-casa="${esc(a.nome)}"` : "disabled"} ${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}
     <td><button class="btn piccolo grigio" data-rete-mod="${f.tipo}">Modifica</button></td></tr>`).join("");
-  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
-    ${reti.ap.map((a) => `<td><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${a.reti.includes(r.id) ? "checked" : ""} ${a.config ? "" : "disabled"}></td>`).join("")}
+  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
+    ${reti.ap.map((a) => spuntaRete(r, a)).join("")}
     <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
+  const altre = reti.altre.map((r) => `<tr><td>${esc(r.ssid)}<span class="sub">configurata sull'access point</span></td><td>—</td>
+    ${reti.ap.map((a) => `<td><input type="checkbox" disabled aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${r.ap.includes(a.nome) ? "checked" : ""}></td>`).join("")}<td><button class="btn piccolo grigio" type="button" data-importa="${esc(r.ssid)}">Importa in owlnest</button></td></tr>`).join("");
   $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
     ${reti.ap.map((a) => `<th>${esc(nomeAP(a.nome))}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
-    <tbody>${fisse}${righe}</tbody></table></div>`;
+    <tbody>${fisse}${righe}${altre}</tbody></table></div>`;
   if (reti.ap.some((a) => a.config === "modified")) setTimeout(() => location.hash === "#ap" && disegnaReti(), 15000);
 }
 
@@ -918,7 +920,7 @@ async function modificaRete(tipo, id) {
   for (const k of ["ssid", "sicurezza", "banda"]) f.elements[k].value = r[k] ?? "";
   f.elements.vlan.value = r.vlan || "";
   f.nascosta.checked = !!r.nascosta; f.isola.checked = !!r.isola; f.attiva.checked = !!r.attiva;
-  f.elements.vlan.required = tipo === "vlan";
+  f.elements.vlan.required = tipo === "vlan" && !(id && r.vlan == null);
   f.querySelectorAll("[data-solo]").forEach((x) => { x.hidden = x.dataset.solo !== tipo; });
   $("#rete-titolo").textContent = tipo === "casa" ? "Rete di casa" : tipo === "ospiti" ? "Rete ospiti" : id ? "Modifica la rete su VLAN" : "Nuova rete su VLAN";
   msg("#m-reti", ""); $("#rete-modulo").hidden = false; f.elements.ssid.focus();
@@ -1113,3 +1115,18 @@ $("#b-dimentica").onclick = async () => {
   try { await api("/api/fidati/dimentica", { method: "POST" }); msg("#m-dimentica", "Fatto: al prossimo accesso serve il codice.", "ok"); }
   catch (e) { msg("#m-dimentica", e.message, "err"); }
 };
+
+// Spunta di una rete su un AP: grigia se l'AP la trasmette già di suo o la VLAN non ci arriva
+function spuntaRete(r, a) {
+  const messa = a.reti.includes(r.id), locale = (r.locali || []).includes(a.nome);
+  const perche = locale ? "già sull'access point" : !messa && a.vlan_ok === false ? "non raggiungibile dalla VLAN" : "";
+  return `<td title="${esc(perche)}"><input type="checkbox" data-rete="${esc(r.id)}" data-ap="${esc(a.id)}" aria-label="${esc(`${r.ssid} · ${nomeAP(a.nome)}`)}" ${messa || locale ? "checked" : ""} ${a.config && !perche ? "" : "disabled"}></td>`;
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-importa]");
+  if (!b) return;
+  b.disabled = true;
+  try { await api("/api/reti/importa", { method: "POST", body: JSON.stringify({ ssid: b.dataset.importa }) }); disegnaReti(); }
+  catch (e) { alert(e.message); b.disabled = false; }
+});

@@ -968,7 +968,51 @@ async def api_reti(request: Request):
     fisse = [{"ssid": c.get(K_ssid), "tipo": "casa", "ap": casa}]
     attiva = await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or [])
     fisse.append({"ssid": c.get(K_ospiti_ssid), "tipo": "ospiti", "ap": casa if attiva else [], "attiva": attiva})
-    return {"reti": [reti.leggi(t) for t in modelli], "ap": ap, "fisse": fisse, "note": ctx["reg"].note_vlan()}
+    nostre = [reti.leggi(t) for t in modelli]
+
+    async def vede(nome: str) -> bool | None:  # None = non si sa (AP spento o LAN non ancora letta)
+        u = ctx.get("aps", {}).get(nome)
+        try:
+            return await u.vede_vlan(rete_lan()) if u else None
+        except Exception as e:
+            log.warning("%s: raggiungibilità VLAN non letta: %s", nome, e)
+            return None
+
+    for x, ok in zip(ap, await asyncio.gather(*(vede(x["nome"]) for x in ap))):
+        x["vlan_ok"] = ok
+    for r in nostre:  # AP che trasmettono già quel nome dalla propria configurazione
+        r["locali"] = sorted(x["nome"] for x in ap if r["id"] not in x["reti"] and _trasmette(x["nome"], r["ssid"]))
+    # reti trasmesse ma non gestite qui (configurate sull'access point): solo da mostrare
+    gestite = {x["ssid"] for x in (*fisse, *nostre)}
+    altre: dict[str, set] = {}
+    for n, a in stato["ap"].items():
+        for radio in a.get("radio") or []:
+            if radio.get("ssid") and radio["ssid"] not in gestite:
+                altre.setdefault(radio["ssid"], set()).add(n)
+    return {"reti": nostre, "ap": ap, "fisse": fisse, "note": ctx["reg"].note_vlan(),
+            "altre": [{"ssid": s, "ap": sorted(v)} for s, v in sorted(altre.items())]}
+
+
+def _trasmette(nome: str, ssid: str) -> bool:
+    return any(r.get("ssid") == ssid for r in (stato["ap"].get(nome) or {}).get("radio") or [])
+
+
+@app.post("/api/reti/importa")
+async def api_reti_importa(request: Request):
+    u = scrittura(request)
+    ssid = str((await request.json()).get("ssid", ""))
+    ow = _ow()
+    nome = next((n for n in stato["ap"] if _trasmette(n, ssid) and n in ctx["aps"]), None)
+    if not nome:
+        raise HTTPException(404, "Rete non trovata sugli access point")
+    org = (await ow.gruppo(GRUPPO_WIFI))["organization"]
+
+    async def fn():
+        sezioni = await _ubus(ctx["aps"][nome].call("uci", "get", {"config": "wireless", "type": "wifi-iface"}))
+        return {"id": await reti.salva(ow, reti.da_uci(sezioni.get("values") or {}, ssid), org, None, senza_vlan=True)}
+
+    await esegui(request, u, "importa rete Wi‑Fi", nome, {"ssid": ssid}, fn)
+    return {"ok": True}
 
 
 async def _salva_rete(request: Request, rid: str | None):
@@ -1026,8 +1070,10 @@ async def api_reti_assegna(rid: str, device_id: str, request: Request):
     if acceso:
         await _controlla_radio(nome)
         ap: UbusAP | None = ctx["aps"].get(nome)
-        if ap and not await _ubus(ap.lan_semplice):
-            raise HTTPException(400, "Su questo AP la LAN non è un semplice br-lan: la VLAN non passerebbe")
+        if ap and not await _ubus(ap.vede_vlan(rete_lan())):
+            raise HTTPException(400, "Questo access point non è raggiungibile dalla VLAN: non fa da ponte sulla LAN del router")
+        if _trasmette(nome, rete["ssid"]) and rid not in (await reti.templates_di(ow, device_id))[1]:
+            raise HTTPException(400, "Questo access point trasmette già questa rete dalla sua configurazione")
 
     async def fn():
         await reti.assegna(ow, device_id, rid, acceso)

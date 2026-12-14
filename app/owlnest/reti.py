@@ -6,6 +6,8 @@ non in variabili: OpenWISP unisce i default_values di tutti i template di un AP.
 """
 from __future__ import annotations
 
+import hashlib
+
 from . import config
 from .azioni import ErroreAzione
 from .wifi import applica_opzioni, leggi_opzioni, valida_chiave, valida_opzioni, valida_ssid
@@ -27,23 +29,27 @@ def valida_vlan(v) -> int:
     return n
 
 
-def costruisci(ssid: str, chiave: str, vlan: int, isola: bool) -> dict:
-    """Configurazione netjsonconfig di una rete: ponte senza IP su br-lan.<vlan> e SSID su entrambe le radio."""
-    net = _base(vlan)
+def costruisci(ssid: str, chiave: str, vlan: int | None, isola: bool) -> dict:
+    """Configurazione netjsonconfig di una rete: ponte senza IP su br-lan.<vlan> e SSID su entrambe le radio.
+    Senza VLAN (rete importata da un AP) l'SSID sta sulla LAN, senza ponte proprio."""
+    impronta = hashlib.sha256(ssid.encode()).hexdigest()
+    net = _base(vlan) if vlan else f"{config.ident_var()[:6]}i{impronta[:5]}"
     radio = [{"name": f"{net}g{i}", "type": "wireless", "wireless": {
-        "mode": "access_point", "ssid": ssid, "radio": f"radio{i}", "network": [net], "isolate": bool(isola),
+        "mode": "access_point", "ssid": ssid, "radio": f"radio{i}", "network": [net if vlan else "lan"], "isolate": bool(isola),
         "encryption": {"protocol": "wpa2_personal", "cipher": "ccmp", "key": chiave},
         "ieee80211r": True, "ft_psk_generate_local": True, "ft_over_ds": False,
-        "mobility_domain": f"{0x1000 + vlan:04x}"}} for i in (0, 1)]
+        "mobility_domain": f"{0x1000 + vlan:04x}" if vlan else impronta[:4]}} for i in (0, 1)]
+    if not vlan:
+        return {"interfaces": radio}
     return {"interfaces": [{"name": net, "type": "bridge", "network": net, "bridge_members": [f"br-lan.{vlan}"]}, *radio]}
 
 
 def leggi(t: dict) -> dict:
     """Dal template OpenWISP ai dati della rete (senza la password)."""
     ifs = (t.get("config") or {}).get("interfaces", [])
-    ponte = next(i for i in ifs if i.get("type") == "bridge")
+    ponte = next((i for i in ifs if i.get("type") == "bridge"), None)
     w = next(i for i in ifs if i.get("type") == "wireless")["wireless"]
-    return {"id": t["id"], "ssid": w["ssid"], "vlan": int(ponte["bridge_members"][0].rsplit(".", 1)[1]),
+    return {"id": t["id"], "ssid": w["ssid"], "vlan": int(ponte["bridge_members"][0].rsplit(".", 1)[1]) if ponte else None,
             "isola": bool(w.get("isolate")), **leggi_opzioni(t["config"])}
 
 
@@ -55,21 +61,41 @@ async def elenco(ow) -> list[dict]:
     return [t for t in await ow._tutti("controller/template/") if t.get("name", "").startswith(PREFISSO)]
 
 
-async def salva(ow, dati: dict, organizzazione: str, rid: str | None) -> str:
+CIFRATURE = {"psk2": "wpa2", "psk-mixed": "wpa2", "sae-mixed": "wpa2/3", "sae": "wpa3"}
+
+
+def da_uci(sezioni: dict, ssid: str) -> dict:
+    """I dati di una rete letta dalla configurazione wireless di un AP, pronti per salva()."""
+    mie = [x for x in sezioni.values() if x.get("ssid") == ssid and x.get("mode", "ap") == "ap"]
+    if not mie:
+        raise ErroreAzione("Rete non trovata sull'access point")
+    w = mie[0]
+    if w.get("network") not in ("lan", ["lan"]):
+        raise ErroreAzione("Questa rete è collegata a una rete propria dell'access point, non alla LAN: non si può propagare")
+    sicurezza = CIFRATURE.get(str(w.get("encryption", "")).split("+")[0])
+    if not sicurezza or not w.get("key"):
+        raise ErroreAzione("Si importano solo reti con password WPA2 o WPA3")
+    accese = {x.get("device") for x in mie if x.get("disabled") != "1"}
+    return {"ssid": ssid, "chiave": w["key"], "sicurezza": sicurezza, "nascosta": w.get("hidden") == "1",
+            "isola": w.get("isolate") == "1", "banda": {("radio0",): "2g", ("radio1",): "5g"}.get(tuple(sorted(accese)), "")}
+
+
+async def salva(ow, dati: dict, organizzazione: str, rid: str | None, senza_vlan: bool = False) -> str:
     esistenti = await elenco(ow)
     vecchio = next((t for t in esistenti if t["id"] == rid), None)
     if rid and not vecchio:
         raise ErroreAzione("Rete non trovata")
     ssid = valida_ssid(dati.get("ssid", ""))
-    vlan = valida_vlan(dati.get("vlan"))
+    senza_vlan = senza_vlan or bool(vecchio and not dati.get("vlan") and leggi(vecchio)["vlan"] is None)
+    vlan = None if senza_vlan else valida_vlan(dati.get("vlan"))
     if not vecchio and not dati.get("chiave"):
         raise ErroreAzione("Serve una password Wi‑Fi")
     chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else chiave_di(vecchio)
     opzioni = valida_opzioni(dati, leggi_opzioni(vecchio["config"] if vecchio else {}))
     for t in esistenti:
         r = leggi(t)
-        if t["id"] != rid and (r["vlan"] == vlan or r["ssid"] == ssid):
-            raise ErroreAzione(f"C'è già una rete con questo nome o VLAN: {r['ssid']} (VLAN {r['vlan']})")
+        if t["id"] != rid and ((vlan and r["vlan"] == vlan) or r["ssid"] == ssid):
+            raise ErroreAzione(f"C'è già una rete con questo nome o VLAN: {r['ssid']} (VLAN {r['vlan'] or '-'})")
     corpo = {"name": f"{PREFISSO}{ssid}", "organization": organizzazione, "type": "generic",
              "backend": "netjsonconfig.OpenWrt", "default": False, "required": False,
              "config": applica_opzioni(costruisci(ssid, chiave, vlan, dati.get("isola")), opzioni), "default_values": {}}

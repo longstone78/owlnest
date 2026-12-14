@@ -75,13 +75,14 @@ def test_api_reti_e_assegnazione(monkeypatch):
     monkeypatch.setattr(main, "utente", lambda r: "u")
     monkeypatch.setitem(main.ctx, "ow", OW())
     monkeypatch.setitem(main.ctx, "reg", type("R", (), {"note_vlan": lambda self: {}})())
-    monkeypatch.setitem(main.stato, "ap", {"ap1": {}})
+    monkeypatch.setitem(main.stato, "ap", {"ap1": {"radio": [{"ssid": "solo-locale"}, {"ssid": "solo-locale"}]}})
     monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
     monkeypatch.setattr(reti, "elenco", elenco)
     monkeypatch.setattr(reti, "templates_di", templates_di)
     r = asyncio.run(main.api_reti(None))
     assert r["ap"][0]["reti"] == ["r"] and r["fisse"] == [{"ssid": "Casa", "tipo": "casa", "ap": ["ap1"]},
                                                      {"ssid": None, "tipo": "ospiti", "ap": [], "attiva": False}]
+    assert r["altre"] == [{"ssid": "solo-locale", "ap": ["ap1"]}]
     assert "password123" not in str(r)
 
 
@@ -102,3 +103,33 @@ def test_errore_di_openwisp_non_mostra_la_password(monkeypatch):
     with pytest.raises(ErroreAzione) as e:
         asyncio.run(reti.salva(OW(), {"ssid": "x", "vlan": 30, "chiave": "segretissima1"}, "o", None))
     assert "segretissima1" not in str(e.value) and "***" in str(e.value)
+
+
+def test_rete_senza_vlan_e_lettura_da_uci():
+    cfg = reti.costruisci("Casa-2", "password123", None, False)
+    assert [i["wireless"]["network"] for i in cfg["interfaces"]] == [["lan"], ["lan"]]
+    assert reti.leggi({"id": "r", "config": cfg})["vlan"] is None
+    sez = {"a": {"ssid": "X", "network": "lan", "encryption": "sae-mixed", "key": "password123", "device": "radio0"},
+           "b": {"ssid": "X", "network": "lan", "encryption": "sae-mixed", "key": "password123", "device": "radio1"}}
+    d = reti.da_uci(sez, "X")
+    assert d["sicurezza"] == "wpa2/3" and d["banda"] == "" and d["chiave"] == "password123"
+    for cambia in ({"network": "ospiti"}, {"encryption": "none"}, {"key": ""}):
+        with pytest.raises(ErroreAzione):
+            reti.da_uci({"a": {**sez["a"], **cambia}}, "X")
+
+
+
+def test_vede_vlan_solo_se_fa_da_ponte_sulla_lan_del_router():
+    from owlnest.sources import UbusAP
+
+    def ap(dispositivo, ip):
+        a = UbusAP.__new__(UbusAP)
+
+        async def call(obj, metodo, args=None):
+            if obj == "uci":
+                return {"values": {"lan": {".type": "interface", "device": dispositivo}}}
+            return {"interface": [{"interface": "lan", "ipv4-address": [{"address": ip}]}]}
+        a.call = call
+        return asyncio.run(a.vede_vlan("192.0.2.1/24"))
+
+    assert ap("br-lan", "192.0.2.14") and not ap("br-lan", "198.51.100.1") and not ap("eth0", "192.0.2.14")
