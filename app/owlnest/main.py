@@ -273,6 +273,11 @@ def _wan(s: dict | None) -> dict:
             "tipo": w.get("link_type"), "giu_bps": t.get("giu_bps"), "su_bps": t.get("su_bps")}
 
 
+def _lan(s: dict | None) -> dict:
+    w = next((x for x in (s or {}).get("interfacce", []) if x.get("identifier") == "lan"), {})
+    return {"stato": w.get("status"), "ip": w.get("addr4")}
+
+
 @app.get("/api/salute")
 async def api_salute():
     """Health check without login (Docker HEALTHCHECK): only says the process answers."""
@@ -307,6 +312,7 @@ async def api_stato(request: Request):
                   "ram_usata_mb": mem.get("used_frmt"), "ram_totale_mb": mem.get("total_frmt")}
     return JSONResponse({
         "internet": _wan(opn),
+        "lan": _lan(opn),
         "router": router,
         "dispositivi": disp,
         "nomi_ap": ctx["reg"].nomi_ap(),

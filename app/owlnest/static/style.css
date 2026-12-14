@@ -174,3 +174,19 @@ html.i18n-attesa body { visibility: hidden; }
 .asse { display: flex; justify-content: space-between; font-size: .75rem; }
 .scorri.alto { max-height: 260px; overflow-y: auto; }
 #periodi { width: max-content; max-width: 100%; }
+
+/* schema di rete e righe di stato in Panoramica */
+.schema { display: grid; grid-template-columns: auto 1fr auto 1fr auto; align-items: center; gap: 12px; text-align: center; }
+.schema .nodo { display: flex; flex-direction: column; align-items: center; color: var(--text); text-decoration: none; font-size: .9rem; }
+.schema svg { width: 44px; height: 44px; fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.schema .filo { position: relative; height: 4px; border-radius: 2px; background: var(--off); }
+.schema .filo.ok { background: var(--ok); }
+.schema .filo.bad { background: repeating-linear-gradient(90deg, var(--bad) 0 8px, transparent 8px 14px); }
+.schema .filo span { position: absolute; left: 0; right: 0; bottom: 8px; font-size: .8rem; white-space: nowrap; }
+.schema .filo span + span { bottom: auto; top: 8px; }
+.stati { list-style: none; margin: -8px 0; padding: 0; }
+.stati li + li { border-top: 1px solid var(--line); }
+.stati a { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 0; color: var(--text); text-decoration: none; }
+.stati b { min-width: 8.5em; }
+.stati a:hover b { color: var(--accent); }
+@media (max-width: 500px) { .schema { gap: 6px; padding: 12px; } .schema .nodo { font-size: .75rem; } .schema svg { width: 30px; height: 30px; } .schema .filo span { font-size: .65rem; } }

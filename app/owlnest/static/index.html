@@ -44,6 +44,10 @@
   <main id="main">
     <section id="p-panoramica" class="pagina">
       <h2>Panoramica</h2>
+      <div class="card schema" id="schema"></div>
+      <h3>Connessioni</h3>
+      <div class="card"><ul class="stati" id="connessioni"></ul></div>
+      <h3>Riepilogo</h3>
       <div class="cards" id="cards"></div>
       <h3>Traffico Internet</h3>
       <div class="card">
@@ -128,6 +132,7 @@
     <section id="p-eventi" class="pagina" hidden>
       <h2>Eventi</h2>
       <p class="muted">Collegamenti e scollegamenti Wi‑Fi visti dagli access point e avvisi di OpenWISP. Gli ultimi 100.</p>
+      <div class="filtri"><div class="tabs" id="filtri-eventi"><button data-tipo="" class="on">Tutti</button><button data-tipo="wifi">Wi‑Fi</button><button data-tipo="avviso">Avvisi</button></div></div>
       <table class="tab"><thead><tr><th>Quando</th><th>Evento</th><th class="hide-s">Rete e access point</th></tr></thead><tbody id="eventi"></tbody></table>
     </section>
 

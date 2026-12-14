@@ -543,5 +543,18 @@
  "OPNsense non ha dato lo storico del traffico:": "OPNsense did not return the traffic history:",
  "OpenWISP non ha dato gli eventi:": "OpenWISP did not return the events:",
  "Nome nella rete (DNS)": "Network (DNS) name",
- "ricavato dal nome": "derived from the name"
+ "ricavato dal nome": "derived from the name",
+ "Connessioni": "Connections",
+ "Riepilogo": "Summary",
+ "Rete locale": "Local network",
+ "Dispositivi attivi: {}": "Active devices: {}",
+ "stato sconosciuto": "status unknown",
+ "attiva · {}": "up · {}",
+ "non attiva": "down",
+ "non disponibile": "not available",
+ "collegati adesso: {}": "connected now: {}",
+ "Wi‑Fi di casa": "Home Wi‑Fi",
+ "Wi‑Fi ospiti": "Guest Wi‑Fi",
+ "{} · access point che la trasmettono: {}": "{} · access points broadcasting it: {}",
+ "Avvisi": "Alerts"
 }

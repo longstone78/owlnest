@@ -195,7 +195,8 @@ class VPN:
             disp.append({
                 "uuid": c["uuid"], "nome": c.get("name"), "attivo": c.get("enabled") == "1",
                 "indirizzo": c.get("tunneladdress"), "online": s.get("peer-status") == "online",
-                "ultimo_contatto": int(s.get("latest-handshake") or 0) or None,  # epoch in secondi "da": s.get("endpoint") if s.get("latest-handshake") else None,
+                "ultimo_contatto": int(s.get("latest-handshake") or 0) or None,  # epoch in secondi
+                "da": s.get("endpoint") if s.get("latest-handshake") else None,
                 "rx": s.get("transfer-rx"), "tx": s.get("transfer-tx"),
             })
         return {"server": {k: srv[k] for k in ("nome", "attivo", "porta", "rete", "dns")},

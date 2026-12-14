@@ -77,8 +77,7 @@ function disegna() {
   $("#cards").innerHTML = `
     <div class="card"><h4><span class="dot ${wanOk ? "ok" : "bad"}"></span>Internet</h4>
       <div class="big">${wanOk ? "Connesso" : "Non connesso"}</div>
-      <dl><dt>IP WAN</dt><dd>${esc(i.ip || "—")}</dd><dt>Gateway</dt><dd>${esc(i.gateway || "—")}</dd>
-      <dt>↓ adesso</dt><dd>${bps(i.giu_bps)}</dd><dt>↑ adesso</dt><dd>${bps(i.su_bps)}</dd></dl></div>
+      <dl><dt>IP WAN</dt><dd>${esc(i.ip || "—")}</dd><dt>Gateway</dt><dd>${esc(i.gateway || "—")}</dd></dl></div>
     <div class="card clic" data-vai="rete"><h4>Dispositivi</h4>
       <div class="big">${online.length} attivi</div>
       <dl><dt>Wi‑Fi</dt><dd>${wifiCl}</dd><dt>LAN</dt><dd>${online.length - wifiCl}</dd><dt>Conosciuti</dt><dd>${d.dispositivi.length}</dd></dl></div>
@@ -89,6 +88,8 @@ function disegna() {
       <div class="big">${esc((r.versione || "—").replace(/-amd64$/, ""))}</div>
       <dl><dt>Acceso da</dt><dd>${esc(r.uptime || "—")}</dd><dt>Carico</dt><dd>${esc(r.carico || "—")}</dd>
       <dt>RAM</dt><dd>${esc(r.ram_usata_mb || "?")} / ${esc(r.ram_totale_mb || "?")} MB</dd></dl></div>`;
+  disegnaSchema();
+  disegnaConnessioni();
   document.querySelectorAll("[data-vai]").forEach((c) => (c.onclick = () => (location.hash = c.dataset.vai)));
 
   $("#attivi").innerHTML = online.map((x) =>
@@ -99,6 +100,61 @@ function disegna() {
   $("#sorgenti").innerHTML = Object.keys({ ...d.aggiornato, ...d.errori }).sort().map((k) => `<tr>
     <td>${esc(k)}</td><td>${d.aggiornato[k] ? `${Math.round(d.adesso - d.aggiornato[k])} s fa` : "mai"}</td>
     <td class="${d.errori[k] ? "err" : ""}">${esc(d.errori[k] || "—")}</td></tr>`).join("");
+}
+
+// schema Internet — router — rete locale in cima alla Panoramica
+const ICONE = {
+  internet: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+  router: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16.5h.01M11 16.5h.01M8 13V6M16 13V6"/>',
+  rete: '<rect x="2" y="5" width="14" height="10" rx="1"/><path d="M6 19h6M9 15v4"/><rect x="17" y="9" width="5" height="11" rx="1"/>',
+};
+const icona = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONE[n]}</svg>`;
+// null = non si sa (OPNsense non risponde): grigio, non verde con dati vecchi
+const su = (x) => (dati.errori.opnsense || !x || !x.stato ? null : x.stato === "up");
+const colore = (v) => (v === null ? "" : v ? "ok" : "bad");
+
+function disegnaSchema() {
+  const i = dati.internet || {}, wan = su(i), lan = su(dati.lan), r = dati.router || {};
+  const attivi = dati.dispositivi.filter((x) => x.online).length;
+  $("#schema").innerHTML = `
+    <div class="nodo">${icona("internet")}<b>Internet</b><span class="muted">${wan === null ? "stato sconosciuto" : wan ? "Connesso" : "Non connesso"}</span></div>
+    <div class="filo ${colore(wan)}">${wan ? `<span>↓ ${bps(i.giu_bps)}</span><span>↑ ${bps(i.su_bps)}</span>` : ""}</div>
+    <div class="nodo">${icona("router")}<b>OPNsense</b><span class="muted">${esc((r.versione || "—").replace(/-amd64$/, ""))}</span></div>
+    <div class="filo ${colore(lan)}"></div>
+    <a class="nodo" href="#rete">${icona("rete")}<b>Rete locale</b><span class="muted">Dispositivi attivi: ${attivi}</span></a>`;
+}
+
+// righe di stato: VPN e reti Wi‑Fi si leggono solo entrando nella Panoramica, non ogni 5 s
+let vpnStato, retiFisse;
+async function leggiConnessioni() {
+  try { vpnStato = await api("/api/vpn"); } catch (e) { vpnStato = null; }
+  try { retiFisse = (await api("/api/reti")).fisse; } catch (e) { retiFisse = null; }
+  disegnaConnessioni();
+}
+
+function disegnaConnessioni() {
+  if (!dati) return;
+  const riga = (vai, stato, nome, testo) => `<li><a href="#${vai}"><span class="dot ${stato}"></span><b>${nome}</b><span class="muted">${testo}</span></a></li>`;
+  const ifc = (vai, nome, x) => {
+    const v = su(x);
+    return riga(vai, colore(v), nome, v === null ? "stato sconosciuto" : v ? `attiva · ${esc(x.ip || "—")}` : "non attiva");
+  };
+  const vpn = () => {
+    if (!vpnStato) return riga("vpn", "", "VPN", vpnStato === null ? "non disponibile" : "…");
+    if (!vpnStato.server.attivo) return riga("vpn", "", "VPN", "spenta");
+    return riga("vpn", "ok", "VPN", `collegati adesso: ${vpnStato.dispositivi.filter((x) => x.online).length}`);
+  };
+  const wifi = (tipo, nome) => {
+    const f = (retiFisse || []).find((x) => x.tipo === tipo);
+    if (!f) return riga("ap", "", nome, retiFisse === undefined ? "…" : "non disponibile");
+    if (f.attiva === false) return riga("ap", "", nome, "spenta");
+    const n = dati.ap.filter((a) => a.online && (a.radio || []).some((r) => r.ssid === f.ssid)).length;
+    return riga("ap", n ? "ok" : "bad", nome, `${esc(f.ssid || "—")} · access point che la trasmettono: ${n}`);
+  };
+  const html = ifc("porte", "WAN", dati.internet) + ifc("rete", "LAN", dati.lan) + vpn()
+    + wifi("casa", "Wi‑Fi di casa") + wifi("ospiti", "Wi‑Fi ospiti");
+  // ridisegna solo se cambia: non toglie il fuoco da tastiera ogni 5 s
+  if (html !== $("#connessioni").dataset.html) $("#connessioni").innerHTML = $("#connessioni").dataset.html = html;
 }
 
 function disegnaRete() {
@@ -236,7 +292,7 @@ function pagina() {
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
   if (p === "eventi") disegnaEventi();
-  if (p === "panoramica") disegnaTraffico();
+  if (p === "panoramica") { disegnaTraffico(); leggiConnessioni(); }
   if (p === "profili") disegnaProfili();
   if (p === "ap") { disegnaWifi(); disegnaOspiti(); disegnaReti(); }
   if (p === "vpn") disegnaVPN();
@@ -604,9 +660,20 @@ document.addEventListener("click", (ev) => {
   if (b) disegnaRadio(b.dataset.apRadio);
 });
 
+let listaEventi = [];
 async function disegnaEventi() {
-  let e;
-  try { e = (await api("/api/eventi")).eventi; } catch (x) { $("#eventi").innerHTML = `<tr><td colspan="3" class="err">${esc(x.message)}</td></tr>`; return; }
+  try { listaEventi = (await api("/api/eventi")).eventi; } catch (x) { $("#eventi").innerHTML = `<tr><td colspan="3" class="err">${esc(x.message)}</td></tr>`; return; }
+  filtraEventi();
+}
+
+document.querySelectorAll("#filtri-eventi button").forEach((b) => (b.onclick = () => {
+  document.querySelectorAll("#filtri-eventi button").forEach((x) => x.classList.toggle("on", x === b));
+  filtraEventi();
+}));
+
+function filtraEventi() {
+  const tipo = $("#filtri-eventi .on").dataset.tipo;
+  const e = listaEventi.filter((v) => !tipo || (tipo === "avviso") === (v.tipo === "avviso"));
   $("#eventi").innerHTML = e.map((v) => `<tr><td>${esc(new Date(v.ts * 1000).toLocaleString(window.LOCALE, { dateStyle: "short", timeStyle: "short" }))}</td>
     <td>${v.tipo === "avviso" ? esc(v.testo) : `<b>${esc(v.dispositivo)}</b> <span>${v.tipo === "collegato" ? "si è collegato" : "si è scollegato"}</span>`}</td>
     <td class="hide-s">${v.tipo === "avviso" ? "" : `${esc(v.ssid)}<span class="sub">${esc(v.ap)}</span>`}</td></tr>`).join("")
