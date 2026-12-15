@@ -80,6 +80,8 @@ python -m pytest -q
 
 Costruito e utilizzato su una rete domestica reale con un laboratorio di access point virtuali. Testato con OPNsense 26.7, OpenWrt 25.12, OpenWISP 1.3. Issue e pull request sono benvenute.
 
+**Da provare:** l'IPv6 interno (pagina DHCP) è stato verificato solo su una VLAN di test, mai su una LAN vera. Dopo lo spegnimento l'indirizzo del router resta su OPNsense, presumibilmente fino al riavvio.
+
 ## Licenza
 
 Copyright (C) 2026 longstone78. [AGPL-3.0](LICENSE). Se offri una versione modificata di owlnest come servizio, condividi le tue modifiche.

@@ -32,6 +32,8 @@ from . import firmware as fw
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .dhcp import DHCP
+from .ipv6 import IPv6
+from .ipv6 import IPv6
 from .diagnosi import diagnosi
 from .vlan import VLAN
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
@@ -133,6 +135,7 @@ async def lifespan(app: FastAPI):
     ctx["trust"] = cert.Trust(ctx["scr"])
     ctx["vlan"] = VLAN(ctx["scr"])
     ctx["dhcp"] = DHCP(ctx["scr"])
+    ctx["ipv6"] = IPv6(ctx["scr"])
     ctx["ow"] = ow
     ctx["adguard"] = AdGuard(e["ADGUARD_URL"], e["ADGUARD_USER"], e["ADGUARD_PASSWORD"]) if e.get("ADGUARD_PASSWORD") else None
     ctx["aps"] = {}
@@ -632,6 +635,29 @@ async def api_vlan_elimina(tag: int, request: Request):
     await esegui(request, u, "elimina VLAN", str(tag), {}, fn)
     ctx["reg"].imposta_nota_vlan(tag, "")
     return {"ok": True}
+
+
+@app.get("/api/ipv6")
+async def api_ipv6(request: Request):
+    utente(request)
+    try:
+        return {"reti": await ctx["ipv6"].elenco()}
+    except httpx.HTTPError as e:
+        raise HTTPException(502, "OPNsense non ha dato lo stato di IPv6") from e
+
+
+@app.post("/api/ipv6/{ident}")
+async def api_ipv6_salva(ident: str, request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    conferma_codice(request, dati)
+    acceso = bool(dati.get("acceso"))
+
+    async def fn():
+        return await ctx["scr"].in_sicurezza("IPv6 interno", lambda: ctx["ipv6"].imposta(ident, acceso))
+
+    r = await esegui(request, u, "accendi IPv6" if acceso else "spegni IPv6", ident, {}, fn)
+    return {"ok": True, "rete": r["rete"]}
 
 
 @app.get("/api/dhcp")

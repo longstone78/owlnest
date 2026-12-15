@@ -74,6 +74,11 @@
       <p class="muted">Indirizzi che OPNsense assegna in automatico, per rete. L'IP fisso si dà nella scheda del dispositivo, in «Rete domestica».</p>
       <p class="msg" id="m-dhcp" role="status"></p>
       <div id="dhcp-reti"></div>
+      <h3>IPv6 interno <span class="badge giallo">da provare</span></h3>
+      <p class="avviso">Funzione non ancora provata su una LAN vera: verificata solo su una VLAN di test. Accendendola la rete può fermarsi qualche secondo. Spegnendola, l'indirizzo resta su OPNsense fino al suo riavvio.</p>
+      <p class="muted">Indirizzi privati (ULA) dentro ogni rete, senza uscita IPv6 verso Internet. Tra reti diverse si continua a passare in IPv4.</p>
+      <p class="msg" id="m-ipv6" role="status"></p>
+      <div id="ipv6-reti"></div>
     </section>
 
     <section id="p-vlan" class="pagina" hidden>

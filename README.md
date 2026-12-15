@@ -93,6 +93,8 @@ python -m pytest -q
 Built and used on a real home network with a lab of virtual access points. Tested with OPNsense 26.7,
 OpenWrt 25.12, OpenWISP 1.3. Issues and pull requests are welcome.
 
+**To be tested:** internal IPv6 (DHCP page) has only been checked on a test VLAN, never on a real LAN. After switching it off, the router address stays on OPNsense, presumably until reboot.
+
 ## License
 
 Copyright (C) 2026 longstone78. [AGPL-3.0](LICENSE). If you offer a modified owlnest as a service, share your changes.

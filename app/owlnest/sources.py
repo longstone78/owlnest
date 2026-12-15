@@ -35,7 +35,12 @@ class OPNsense:
         return {"info": info, "tempo": tempo, "risorse": risorse, "interfacce": iface, "traffico": traffico}
 
     async def dispositivi(self) -> dict:
+        try:  # indirizzi IPv6 visti in rete; senza privilegio l'elenco resta senza
+            ndp = await self.rows("diagnostics/interface/search_ndp")
+        except httpx.HTTPStatusError:
+            ndp = []
         return {
+            "ndp": ndp,
             "leases": await self.rows("dnsmasq/leases/search"),
             "static_hosts": await self.rows("dnsmasq/settings/search_host"),
             "arp": await self.rows("diagnostics/interface/search_arp"),

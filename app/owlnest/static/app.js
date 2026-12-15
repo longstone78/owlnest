@@ -207,6 +207,7 @@ function dettaglio(mac) {
     <div class="card"><dl>
       <dt>Stato</dt><dd>${x.online ? "attivo adesso" : `non attivo · ${quando(x.ultimo_contatto)}`}</dd>
       <dt>Indirizzo IP</dt><dd class="mono">${esc(x.ip || "—")}${x.ip_fisso ? " (fisso)" : ""}</dd>
+      ${x.ipv6?.length ? `<dt>IPv6</dt><dd class="mono">${x.ipv6.map(esc).join("<br>")}</dd>` : ""}
       <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
       <dt>Produttore</dt><dd>${esc(x.produttore || "—")}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
@@ -303,7 +304,7 @@ function pagina() {
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
-  if (p === "dhcp") disegnaDHCP();
+  if (p === "dhcp") { disegnaDHCP(); disegnaIPv6(); }
   if (p === "vlan") disegnaVLAN();
   if (p === "eventi") disegnaEventi();
   if (p === "diagnosi") disegnaDiagnosi();
@@ -1061,6 +1062,29 @@ $("#f-vlan").onsubmit = async (ev) => {
 // Range DHCP di OPNsense: la durata è in secondi nell'API, in ore qui
 let rangeDHCP = [];
 const numeroIP = (ip) => ip.split(".").reduce((n, x) => n * 256 + Number(x), 0);
+
+async function disegnaIPv6() {
+  let reti;
+  try { reti = (await api("/api/ipv6")).reti; } catch (e) { $("#ipv6-reti").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  $("#ipv6-reti").innerHTML = reti.map((r) => `<div class="card stretta"><h4><span class="dot ${r.acceso ? "ok" : ""}"></span>${esc(r.nome)} <span class="muted mono">${esc(r.acceso ? r.indirizzo : "")}</span></h4>
+    ${r.estraneo ? `<p class="muted">Si cambia da OPNsense.</p>` : `<form data-ipv6="${esc(r.interfaccia)}" data-acceso="${r.acceso ? 0 : 1}" data-nome="${esc(r.nome)}">
+      <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+      <button class="btn${r.acceso ? " grigio" : ""}" type="submit">${r.acceso ? "Spegni IPv6" : "Accendi IPv6"}</button></form>`}</div>`).join("");
+}
+
+document.addEventListener("submit", async (ev) => {
+  const f = ev.target.closest("form[data-ipv6]");
+  if (!f) return;
+  ev.preventDefault();
+  const acceso = f.dataset.acceso === "1";
+  if (!confirm(`${acceso ? "Accendo" : "Spengo"} IPv6 su ${f.dataset.nome}. OPNsense riapplica l'interfaccia: quella rete può fermarsi per qualche secondo. Continuo?`)) return;
+  const b = f.querySelector("button");
+  b.disabled = true; msg("#m-ipv6", "Applico su OPNsense…");
+  try {
+    await api(`/api/ipv6/${encodeURIComponent(f.dataset.ipv6)}`, { method: "POST", body: JSON.stringify({ acceso, codice: new FormData(f).get("codice") }) });
+    msg("#m-ipv6", acceso ? "IPv6 acceso." : "IPv6 spento.", "ok"); disegnaIPv6();
+  } catch (e) { msg("#m-ipv6", e.message, "err"); b.disabled = false; }
+});
 
 async function disegnaDHCP() {
   try { rangeDHCP = (await api("/api/dhcp")).range; } catch (e) { msg("#m-dhcp", e.message, "err"); return; }

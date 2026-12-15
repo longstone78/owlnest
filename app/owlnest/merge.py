@@ -51,6 +51,7 @@ def unisci_dispositivi(
     discovery: list[dict],
     wifi_clients: list[dict],
     nomi_dns: dict[str, str] | None = None,
+    ndp: list[dict] | None = None,
     adesso: datetime | None = None,
 ) -> list[dict]:
     """Restituisce un dispositivo per MAC, ordinati: online prima, poi per nome.
@@ -166,6 +167,10 @@ def unisci_dispositivi(
         if isinstance(x["ultimo_contatto"], datetime):
             x["ultimo_contatto"] = x["ultimo_contatto"].isoformat()
 
+    for r in ndp or []:  # solo indirizzi usabili: quelli fe80:: li ha chiunque
+        mac, ip = norm_mac(r.get("mac")), str(r.get("ip") or "")
+        if mac in disp and ":" in ip and not ip.lower().startswith("fe80"):
+            disp[mac].setdefault("ipv6", []).append(ip)
     return sorted(disp.values(), key=lambda x: (not x["online"], x["nome"].lower()))
 
 
