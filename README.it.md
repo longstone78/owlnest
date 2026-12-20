@@ -19,6 +19,7 @@ Non sostituisce né modifica nessuno di questi sistemi: utilizza solo le loro AP
 | Programmazioni e protezione | fasce orarie senza Internet per dispositivo; filtro genitori AdGuard e servizi bloccati (TikTok, giochi…) | firewall alias, AdGuard Home |
 | Wi‑Fi | una rete principale su ogni AP (802.11r/k/v), codice QR, rete guest isolata dalla LAN | OpenWISP templates |
 | Access point | client in tempo reale, sposta un client su altro AP/banda (802.11v), disconnetti, scansione canali, riavvio, aggiungi nuovo AP con un comando | ubus (rpcd) |
+| Presenza | ogni dispositivo noto compare in Home Assistant come `device_tracker` (home / not_home, con ritardo), per armare l'allarme quando nessun telefono è in casa. **Da provare** | MQTT discovery |
 | Port forwarding | apri/metti in pausa/chiudi porte, solo per dispositivi con IP fisso | OPNsense NAT |
 | VPN | aggiungi un telefono o laptop a WireGuard con codice QR (la chiave privata non viene mai salvata) | OPNsense WireGuard |
 | Aggiornamenti e backup | aggiornamenti minori di OPNsense; firmware AP ricostruiti con gli stessi pacchetti (`owut`); backup config.xml | OPNsense, owut |

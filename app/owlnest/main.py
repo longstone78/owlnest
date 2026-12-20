@@ -33,7 +33,7 @@ from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .dhcp import DHCP
 from .ipv6 import IPv6
-from .ipv6 import IPv6
+from . import mqtt_ha
 from .diagnosi import diagnosi
 from .vlan import VLAN
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
@@ -198,6 +198,8 @@ async def lifespan(app: FastAPI):
         compiti.append(asyncio.create_task(ciclo("adguard", 60, f_adguard, ritardo=35)))
     if ow:
         compiti.append(asyncio.create_task(ciclo("openwisp", 30, f_ow)))
+    if e.get("MQTT_HOST"):
+        compiti.append(asyncio.create_task(mqtt_ha.esegui(dispositivi_correnti, e, lambda x: _errore("mqtt", x))))
     yield
     for t in compiti:
         t.cancel()

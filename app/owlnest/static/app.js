@@ -176,7 +176,7 @@ function disegnaRete() {
     <td>${esc(x.nome)}${x.bloccato ? `<span class="badge">senza Internet</span>` : ""}${x.profilo?.in_pausa ? `<span class="badge giallo">in pausa</span>` : ""}${x.profilo?.protezione ? `<span class="badge blu">protetto</span>` : ""}${x.profilo?.nome ? `<span class="badge blu">${esc(x.profilo.nome)}</span>` : ""}<span class="sub show-s mono">${esc(x.ip || "")}</span>${x.ip_fisso ? `<span class="sub">IP fisso</span>` : ""}</td>
     <td class="mono hide-s">${esc(x.ip || "—")}</td>
     <td>${connessione(x)}</td>
-    <td class="hide-s"><span class="mono">${esc(x.mac)}</span><span class="sub">${esc(x.produttore)}</span></td>
+    <td class="hide-s"><span class="mono">${esc(x.mac)}</span><span class="sub">${esc(x.produttore || (x.mac_privato ? t("MAC privato") : ""))}</span></td>
     <td class="hide-s">${x.online ? "adesso" : quando(x.ultimo_contatto)}</td></tr>`).join("");
   $("#conta").textContent = `${lista.length} dispositivi mostrati su ${dati.dispositivi.length}`;
 }
@@ -209,7 +209,7 @@ function dettaglio(mac) {
       <dt>Indirizzo IP</dt><dd class="mono">${esc(x.ip || "—")}${x.ip_fisso ? " (fisso)" : ""}</dd>
       ${x.ipv6?.length ? `<dt>IPv6</dt><dd class="mono">${x.ipv6.map(esc).join("<br>")}</dd>` : ""}
       <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
-      <dt>Produttore</dt><dd>${esc(x.produttore || "—")}</dd>
+      <dt>Produttore</dt><dd>${esc(x.produttore || (x.mac_privato ? t("MAC privato") : "—"))}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
       ${w ? `<dt>Access point</dt><dd>${esc(nomeAP(w.ap))}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
         <dt>Segnale</dt><dd>${barre(w.tacche)}${esc(w.signal)} dBm</dd>

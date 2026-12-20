@@ -24,6 +24,7 @@ English · [Italiano](README.it.md)
 | Wi‑Fi | one main network on every AP (802.11r/k/v), QR code, guest network isolated from the LAN; hidden SSID, WPA2 / WPA2+WPA3 / WPA3, 2.4 or 5 GHz only | OpenWISP templates |
 | VLAN networks | extra Wi‑Fi networks, each on its own VLAN, assigned AP by AP from a matrix. The AP only bridges: VLAN, DHCP, firewall and switch tagging are up to you (tagged frames are also visible to the other `br-lan` ports) | one OpenWISP template per network |
 | Access points | channel, width and power per radio; live clients, move a client to another AP/band (802.11v), disconnect, channel scan, reboot, add a new AP with one command | ubus (rpcd) |
+| Presence | every known device appears in Home Assistant as a `device_tracker` (home / not_home, with a grace delay), to arm the alarm when no phone is home. **To be tested** | MQTT discovery |
 | Events | Wi‑Fi connects and disconnects, OpenWISP alerts | OpenWISP monitoring |
 | Port forwards | open/pause/close ports, only to devices with a fixed IP | OPNsense NAT |
 | VPN | add a phone or laptop to WireGuard with a QR code (private key never stored) | OPNsense WireGuard |

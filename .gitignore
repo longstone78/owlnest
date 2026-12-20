@@ -5,6 +5,7 @@
 config/*
 !config/aps.example.json
 data/
+!app/owlnest/data/
 *.pem
 *.key
 *.crt

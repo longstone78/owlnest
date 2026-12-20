@@ -729,5 +729,6 @@
  "accendi IPv6": "turn IPv6 on",
  "spegni IPv6": "turn IPv6 off",
  "Funzione non ancora provata su una LAN vera: verificata solo su una VLAN di test. Accendendola la rete può fermarsi qualche secondo. Spegnendola, l'indirizzo resta su OPNsense fino al suo riavvio.": "Not yet tried on a real LAN: checked only on a test VLAN. Turning it on may stop the network for a few seconds. After turning it off, the address stays on OPNsense until it reboots.",
- "da provare": "to be tested"
+ "da provare": "to be tested",
+ "MAC privato": "Private MAC"
 }

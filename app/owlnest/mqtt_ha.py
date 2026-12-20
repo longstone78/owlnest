@@ -1,0 +1,74 @@
+"""Presenza dei dispositivi verso Home Assistant, via MQTT discovery (attivo solo con MQTT_HOST).
+
+Ogni dispositivo noto diventa un device_tracker: home se è online (o lo era da meno di `ritardo` secondi),
+altrimenti not_home. Il MAC lega l'entità al dispositivo che HA già conosce.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import aiomqtt
+
+PREFISSO = "homeassistant"
+BASE = "owlnest"
+T_STATO = f"{BASE}/stato"
+
+
+class Ponte:
+    """Decide che cosa pubblicare. Senza rete: l'elenco dispositivi entra, i messaggi escono."""
+
+    def __init__(self, ritardo: float = 180, avvio: float | None = None):
+        self.ritardo = ritardo
+        self.avvio = time.time() if avvio is None else avvio
+        self.visto: dict[str, float] = {}
+        self.inviati: dict[str, str] = {}
+
+    def messaggi(self, disp: list[dict], ora: float) -> list[tuple[str, str]]:
+        coda = []
+        for d in disp:
+            mac = d["mac"]
+            i = mac.replace(":", "")
+            if d["online"]:
+                self.visto[mac] = ora
+            home = d["online"] or (mac in self.visto and ora - self.visto[mac] < self.ritardo)
+            t = f"{BASE}/tracker/{i}"
+            coda.append((f"{PREFISSO}/device_tracker/owlnest_{i}/config", json.dumps({
+                "name": None, "unique_id": f"owlnest_{i}", "source_type": "router",
+                "state_topic": f"{t}/stato", "json_attributes_topic": f"{t}/attr",
+                "payload_home": "home", "payload_not_home": "not_home",
+                "availability_topic": T_STATO,
+                "device": {"name": d["nome"], "connections": [["mac", mac]]},
+            }, sort_keys=True)))
+            # Appena avviato, chi risulta offline tiene lo stato già salvato in MQTT: i dati possono mancare ancora.
+            if home or ora - self.avvio >= self.ritardo:
+                coda.append((f"{t}/stato", "home" if home else "not_home"))
+            w = d.get("wifi") or {}
+            coda.append((f"{t}/attr", json.dumps({
+                "ip": d.get("ip") or "", "connessione": d.get("connessione") or "", "ap": w.get("ap") or "",
+                "ssid": w.get("ssid") or "", "produttore": d.get("produttore") or "", "mac": mac,
+            }, sort_keys=True)))
+        nuovi = [(t, p) for t, p in coda if self.inviati.get(t) != p]
+        self.inviati.update(nuovi)
+        return nuovi
+
+
+async def esegui(get_disp, e: dict, errore) -> None:
+    """Connessione fissa al broker, con ripresa dopo ogni caduta. `errore(exc|None)` segnala lo stato."""
+    ponte = Ponte(float(e.get("MQTT_RITARDO", 180)))
+    while True:
+        try:
+            async with aiomqtt.Client(e["MQTT_HOST"], int(e.get("MQTT_PORT", 1883)), username=e.get("MQTT_USER") or None,
+                                      password=e.get("MQTT_PASSWORD") or None,
+                                      will=aiomqtt.Will(T_STATO, "offline", retain=True)) as c:
+                await c.publish(T_STATO, "online", retain=True)
+                ponte.inviati.clear()
+                while True:
+                    for t, p in ponte.messaggi(get_disp(), time.time()):
+                        await c.publish(t, p, retain=True)
+                    errore(None)
+                    await asyncio.sleep(10)
+        except Exception as x:  # broker giù o rifiuta: si riprova, il pannello continua
+            errore(x)
+            await asyncio.sleep(30)

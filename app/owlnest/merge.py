@@ -7,6 +7,8 @@ from __future__ import annotations
 import ipaddress
 from datetime import datetime, timezone
 
+from .oui import mac_privato, produttore
+
 # Interfacce di OPNsense da non considerare "rete di casa".
 INTERFACCE_ESCLUSE = {"WAN", "Loopback"}
 # Dispositivi visti dalla host discovery entro questo tempo restano nell'elenco (offline).
@@ -162,6 +164,8 @@ def unisci_dispositivi(
         dns = (nomi_dns or {}).get(x["ip"], "")
         if not x["nome"] and dns and dns != x["ip"]:
             x["nome"] = dns.removesuffix(".internal")
+        x["mac_privato"] = mac_privato(x["mac"])
+        x["produttore"] = x["produttore"] or produttore(x["mac"], x["nome"])
         if not x["nome"]:
             x["nome"] = x["produttore"] or x["mac"]
         if isinstance(x["ultimo_contatto"], datetime):
