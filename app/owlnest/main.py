@@ -614,6 +614,7 @@ async def api_porte(request: Request):
     """Risultato dell'ultima ricerca delle porte degli switch (la fa tools/sonda_porte.py)."""
     utente(request)
     return {"porte": _json_o_none(_porte_file("porte.json")), "stato": _json_o_none(_porte_file("porte_stato.json")),
+            "riconosciuti": _json_o_none(_porte_file("riconosciuti.json")),
             "richiesta": _porte_file("porte_richiesta.json").exists()}
 
 
@@ -626,7 +627,8 @@ async def api_mappa(request: Request):
         lan = rete_lan()
     except ErroreAzione:
         lan = ""
-    return costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan)
+    return costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan,
+                            riconosciuti=_json_o_none(_porte_file("riconosciuti.json")))
 
 
 @app.post("/api/porte/avvia")
@@ -635,10 +637,14 @@ async def api_porte_avvia(request: Request):
     stato_p = _json_o_none(_porte_file("porte_stato.json")) or {}
     if _porte_file("porte_richiesta.json").exists() or stato_p.get("in_corso"):
         raise HTTPException(409, "ricerca gia' in corso")
+    try:
+        modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
+    except ValueError:
+        modo = "porte"
     bersagli = [{"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti() if x["online"] and x["ip"]]
-    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli}))
-    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="ricerca porte switch", oggetto="",
-                      dettagli={"dispositivi": len(bersagli)}, esito="ok")
+    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo}))
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
+                      oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")
     return {"ok": True, "totale": len(bersagli)}
 
 

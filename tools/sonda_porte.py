@@ -12,7 +12,7 @@ con owlnest solo tramite file in DATA:
   porte.json            -> risultato
 Uso: sonda_porte.py [cartella_app]   (default /opt/owlnest; se non c'e' la richiesta esce)
 """
-import base64, hashlib, http.cookiejar, json, os, random, secrets, socket, struct, subprocess, sys, time
+import base64, hashlib, http.cookiejar, json, os, random, re, secrets, socket, struct, subprocess, sys, time
 import urllib.parse, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -201,11 +201,79 @@ def foglie(risultati: dict, orig: list) -> None:
             r["foglia"] = []
 
 
+# ---------- riconoscimento con nmap: sistema operativo e servizi di ogni dispositivo ----------
+# (ruolo, espressione cercata in "porta/prodotto/nome servizio/sistema"), in ordine di priorita'
+RUOLI = (
+    ("Hypervisor Proxmox VE", r"proxmox"),
+    ("Mac (macOS)", r"apple|mac os|macos|darwin|\b5900/"),
+    ("Host Docker", r"\b2375/|\b2376/|portainer|\b9443/"),
+    ("Hypervisor libvirt/KVM", r"\b16509/|libvirt"),
+    ("Home Assistant", r"home.?assistant|\b8123/"),
+    ("Server di file", r"\b445/|\b2049/|samba|nfs"),
+    ("Broker MQTT", r"\b1883/|mosquitto"),
+    ("Stampante", r"\b9100/|\b631/|printer|jetdirect"),
+    ("Server web", r"\b(80|443|8080|8443|3000)/|http"),
+)
+
+
+def ruolo_da(os_nome: str, servizi: list) -> str:
+    testo = (os_nome + " " + " ".join(f"{x['porta']}/{x['nome']}/{x['prodotto']}/{x['info']}" for x in servizi)).lower()
+    return next((r for r, rx in RUOLI if re.search(rx, testo)), "")
+
+
+def leggi_nmap(xml: str) -> dict:
+    """{ip: {"os": str, "servizi": [...], "ruolo": str}} dall'XML di nmap."""
+    import xml.etree.ElementTree as ET
+    out = {}
+    for h in ET.fromstring(xml).iter("host"):
+        ip = next((a.get("addr") for a in h.findall("address") if a.get("addrtype") == "ipv4"), None)
+        if not ip:
+            continue
+        servizi = []
+        for p in h.iter("port"):
+            if p.find("state") is not None and p.find("state").get("state") == "open":
+                sv = p.find("service") if p.find("service") is not None else ET.Element("service")
+                servizi.append({"porta": int(p.get("portid")), "nome": sv.get("name", ""), "prodotto": sv.get("product", ""),
+                                "versione": sv.get("version", ""), "info": sv.get("extrainfo", ""), "sistema": sv.get("ostype", "")})
+        # il banner dei servizi (es. "OpenSSH ... Ubuntu Linux") e' piu' preciso dell'impronta TCP/IP, che da' solo un intervallo di kernel
+        os_nome = next((x["info"].split(";")[0] for x in servizi if x["sistema"] and x["info"]), "")
+        if not os_nome:
+            best = max(h.iter("osmatch"), key=lambda o: int(o.get("accuracy", 0)), default=None)
+            if best is not None and int(best.get("accuracy", 0)) >= 88:
+                os_nome = best.get("name", "")
+        if not os_nome:
+            os_nome = next((x["sistema"] for x in servizi if x["sistema"]), "")
+        out[ip] = {"os": os_nome, "servizi": servizi, "ruolo": ruolo_da(os_nome, servizi)}
+    return out
+
+
+def riconosci(bersagli: list, avanzamento) -> dict:
+    avanzamento(0, 1, "nmap")
+    ips = sorted({t["ip"] for t in bersagli if t.get("ip")})
+    r = subprocess.run(["nmap", "-O", "--osscan-guess", "-sV", "--version-light", "-F", "-T4", "-Pn", "-oX", "-", *ips],
+                       capture_output=True, text=True, timeout=1500)
+    trovati = leggi_nmap(r.stdout) if r.stdout.strip() else {}
+    return {"dispositivi": {t["mac"]: trovati[t["ip"]] for t in bersagli if t.get("ip") in trovati}}
+
+
 def main() -> None:
     ric = DATA / "porte_richiesta.json"
     if not ric.exists():
         return
-    bersagli = json.loads(ric.read_text())["bersagli"]
+    richiesta = json.loads(ric.read_text())
+    bersagli = richiesta["bersagli"]
+    if richiesta.get("modo") == "nmap":
+        ric.unlink()
+        scrivi("porte_stato.json", {"in_corso": True, "modo": "nmap", "fatti": 0, "totale": 1})
+        try:
+            res = riconosci(bersagli, lambda *_: None)
+            res["quando"] = datetime.now(timezone.utc).isoformat()
+            scrivi("riconosciuti.json", res)
+            scrivi("porte_stato.json", {"in_corso": False, "modo": "nmap", "fatti": 1, "totale": 1})
+        except Exception as e:
+            scrivi("porte_stato.json", {"in_corso": False, "modo": "nmap", "errore": f"{type(e).__name__}: {e}"})
+            raise
+        return
     bersagli.append({"mac": "internet", "ip": "1.1.1.1"})   # il percorso verso Internet: serve a trovare gli switch in linea
     ric.unlink()
     scrivi("porte_stato.json", {"in_corso": True, "fatti": 0, "totale": len(bersagli)})

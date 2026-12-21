@@ -1,6 +1,7 @@
 #!/bin/sh
 # Da lanciare come root sulla macchina di owlnest: avvia la sonda delle porte appena owlnest scrive la richiesta.
 set -e
+command -v nmap >/dev/null || apt-get install -y nmap
 APP=${1:-/opt/owlnest}
 cat > /etc/systemd/system/owlnest-sonda.service <<U
 [Unit]

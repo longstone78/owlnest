@@ -206,15 +206,18 @@ async function caricaPorte() {
   try { porte = await api("/api/porte"); } catch { return; }
   const st = porte.stato;
   for (const el of document.querySelectorAll("#porte-stato, #mappa-stato")) aggiornaStatoPorte(el, st);
-  for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia")) b.disabled = !!(st?.in_corso || porte.richiesta);
+  for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia, #riconosci-avvia, #mappa-riconosci")) b.disabled = !!(st?.in_corso || porte.richiesta);
 }
 
 function aggiornaStatoPorte(el, st) {
-  if (st?.in_corso || porte.richiesta) el.textContent = st?.totale ? t("Ricerca delle porte") + `: ${st.fatti || 0}/${st.totale}` : t("Ricerca delle porte in attesa…");
+  if (st?.in_corso && st.modo === "nmap") el.textContent = t("Riconoscimento dei dispositivi in corso…");
+  else if (st?.in_corso || porte.richiesta) el.textContent = st?.totale ? t("Ricerca delle porte") + `: ${st.fatti || 0}/${st.totale}` : t("Ricerca delle porte in attesa…");
   else if (st?.errore) el.textContent = t("Ricerca delle porte non riuscita") + `: ${st.errore}`;
   else if (porte.porte) el.textContent = t("Porte cercate") + ` ${quando(porte.porte.quando)}` + (porte.porte.origine?.length ? ` · ${t("punto di partenza")}: ${porte.porte.origine.map(nomePorta).join(", ")}` : "");
   else el.textContent = "";
 }
+
+const riconosciutoDi = (mac) => porte?.riconosciuti?.dispositivi?.[mac];
 
 function porteDi(mac) {
   const r = porte?.porte?.dispositivi?.[mac];
@@ -236,6 +239,9 @@ function dettaglio(mac) {
       <dt>Produttore</dt><dd>${esc(x.produttore || (x.mac_privato ? t("MAC privato") : "—"))}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
       ${porteDi(x.mac) ? `<dt>Porta switch</dt><dd>${esc(porteDi(x.mac))}</dd>` : ""}
+      ${riconosciutoDi(x.mac)?.os ? `<dt>Sistema</dt><dd>${esc(riconosciutoDi(x.mac).os)}</dd>` : ""}
+      ${riconosciutoDi(x.mac)?.ruolo ? `<dt>Ruolo</dt><dd>${esc(riconosciutoDi(x.mac).ruolo)}</dd>` : ""}
+      ${riconosciutoDi(x.mac)?.servizi?.length ? `<dt>Servizi</dt><dd class="mono">${riconosciutoDi(x.mac).servizi.map((s) => esc(`${s.porta} ${s.prodotto || s.nome}`)).join("<br>")}</dd>` : ""}
       ${w ? `<dt>Access point</dt><dd>${esc(nomeAP(w.ap))}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
         <dt>Segnale</dt><dd>${barre(w.tacche)}${esc(w.signal)} dBm</dd>
         <dt>Velocità ↓/↑</dt><dd>${bps((w.tx_rate || 0) * 1000)} / ${bps((w.rx_rate || 0) * 1000)}</dd>
@@ -442,15 +448,17 @@ async function disegnaMappa() {
   };
   const radice = albero("internet");
   colloca(radice, 0, MARG);
-  const h = Math.max(160, alt(radice) + MARG * 2);
+  const nc = (m.non_collocati || []).map((id) => nodi.get(id)).filter(Boolean);
+  const hAlbero = Math.max(160, alt(radice) + MARG * 2), hNc = nc.length ? CAP + nc.length * IT + PAD + MARG : 0;
+  const h = hAlbero + hNc;
   const w = MARG * 2 + maxProf * COLW + GW + 20;
 
-  const tip = (n) => esc([n.nome, n.ip, n.mac_privato ? t("MAC privato") : n.mac, n.produttore, n.rete, n.ssid && `${n.ssid} ${n.banda || ""}`.trim(), (n.fonti || []).join(", ")].filter(Boolean).join(" · "));
+  const tip = (n) => esc([n.nome, n.ip, n.mac_privato ? t("MAC privato") : n.mac, n.produttore, n.ruolo, n.os, n.rete, n.ssid && `${n.ssid} ${n.banda || ""}`.trim(), (n.fonti || []).join(", ")].filter(Boolean).join(" · "));
   let svg = "";
   for (const b of bordi) {
     const p = b.da, q = b.a, x1 = p.x + 20, x2 = q.x - (q.kind === "gruppo" ? 0 : 20), mx = (x1 + x2) / 2;
     const et = q.kind === "gruppo" ? "" : padre.get(q.n.id)?.porta || "";
-    const arco = q.kind === "gruppo" ? m.archi.find((a) => a.da === p.n.id && padre.get(a.a) === a && nodi.get(a.a).tipo !== "switch" && nodi.get(a.a).tipo !== "ap") : padre.get(q.n.id);
+    const arco = padre.get(q.kind === "gruppo" ? q.items[0].id : q.n.id);
     const certo = arco ? arco.certo : true;
     svg += `<path class="arco ${certo ? "certo" : "dedotto"}" d="M${x1},${p.cy} C${mx},${p.cy} ${mx},${b.y2} ${x2},${b.y2}"/>`;
     if (et) svg += `<text class="et" x="${mx}" y="${(p.cy + b.y2) / 2 - 5}" text-anchor="middle">${esc(et)}</text>`;
@@ -473,10 +481,20 @@ async function disegnaMappa() {
       const y = x.y + CAP + i * IT + 12;
       svg += `<g data-mac="${esc(n.mac)}" class="chip"><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
         + `<text x="${x.x + 34}" y="${y + 4}">${esc(corto(n.nome, ripete(n) ? 26 : 15))}</text>`
-        + (!ripete(n) && (n.produttore || n.mac_privato) ? `<text class="et" x="${x.x + GW - 12}" y="${y + 4}" text-anchor="end">${esc(corto(n.produttore || t("MAC privato"), 12))}</text>` : "") + `</g>`;
+        + (!ripete(n) && (n.ruolo || n.produttore || n.mac_privato) ? `<text class="et" x="${x.x + GW - 12}" y="${y + 4}" text-anchor="end">${esc(corto(n.ruolo || n.produttore || t("MAC privato"), 14))}</text>` : "") + `</g>`;
     });
   };
   disegna(radice);
+  if (nc.length) {   // niente linee: owlnest non ha una misura per dire dove stanno
+    const y0 = hAlbero - MARG / 2;
+    svg += `<rect class="riquadro" x="${MARG}" y="${y0}" width="${GW + 60}" height="${CAP + nc.length * IT + PAD}" rx="10" style="stroke-dasharray:4 4"/>`
+      + `<text class="titolo" x="${MARG + 14}" y="${y0 + 19}">${esc(t("Non collocati"))} <tspan class="et">${esc(t("nessuna misura"))}</tspan></text>`;
+    nc.forEach((n, i) => {
+      const y = y0 + CAP + i * IT + 12, dev = n.tipo === "lan" || n.tipo === "wifi";
+      svg += `<g ${dev ? `data-mac="${esc(n.mac)}" class="chip"` : ""}><title>${dev ? tip(n) : esc(n.nome)}</title><text class="ico" x="${MARG + 14}" y="${y + 4}">${ICONE_MAPPA[dev ? n.icona : n.tipo] || ICONE_MAPPA.altro}</text>`
+        + `<text x="${MARG + 34}" y="${y + 4}">${esc(corto(n.nome, 34))}</text></g>`;
+    });
+  }
   const el = $("#mappa-svg");
   el.setAttribute("viewBox", `0 0 ${w} ${h}`); el.setAttribute("width", w); el.setAttribute("height", h);
   el.innerHTML = svg;
@@ -484,6 +502,12 @@ async function disegnaMappa() {
 }
 
 caricaPorte();
+
+for (const b of document.querySelectorAll("#riconosci-avvia, #mappa-riconosci")) b.addEventListener("click", async () => {
+  if (!confirm(t("owlnest scansiona ogni dispositivo con nmap per capire che sistema ha e che servizi offre. Dura qualche minuto. Continuare?"))) return;
+  try { await api("/api/porte/avvia", { method: "POST", body: JSON.stringify({ modo: "nmap" }) }); } catch (e) { alert(e.message); }
+  caricaPorte();
+});
 
 document.addEventListener("click", (ev) => { const e = ev.target.closest("[data-mac]"); if (e) dettaglio(e.dataset.mac); });
 

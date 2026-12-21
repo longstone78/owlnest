@@ -2,7 +2,7 @@
 
 Ricava la struttura da quello che owlnest sa gia': dispositivi, access point, e (se fatta)
 la ricerca delle porte degli switch. Un collegamento "certo" e' misurato (porta degli switch, AP a cui
-e' associato un client Wi-Fi); gli altri sono dedotti e il disegno li mostra tratteggiati.
+e' associato un client Wi-Fi); l'unico dedotto e' lo switch in linea con Internet. Cio' che non ha una misura va in "non_collocati".
 """
 
 
@@ -29,7 +29,12 @@ def tipo_dispositivo(nome: str, produttore: str, wifi: bool) -> str:
     return "telefono" if wifi else "altro"
 
 
-def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: str = "OPNsense", lan: str = "") -> dict:
+# ruolo trovato da nmap -> icona (il nome del dispositivo da solo spesso non basta)
+ICONA_RUOLO = {"Hypervisor Proxmox VE": "server", "Hypervisor libvirt/KVM": "server", "Host Docker": "server", "Home Assistant": "server",
+               "Server di file": "server", "Broker MQTT": "server", "Mac (macOS)": "pc", "Stampante": "stampante"}
+
+
+def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: str = "OPNsense", lan: str = "", riconosciuti: dict | None = None) -> dict:
     """aps: {nome: {"ip": str, "online": bool}}; porte: contenuto di porte.json oppure None."""
     nodi = {"internet": {"id": "internet", "tipo": "internet", "nome": "Internet", "online": True},
             "opn": {"id": "opn", "tipo": "router", "nome": opn, "online": True}}
@@ -67,47 +72,48 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         if n in linea:
             continue
         porte_su = [f"porta {o[1]}" for o in origine if o[0] == n]
-        arco("opn", f"sw:{n}", " · ".join(porte_su), bool(porte_su))
+        if porte_su:   # senza una misura lo switch resta tra i "non collocati": niente linea inventata
+            arco("opn", f"sw:{n}", " · ".join(porte_su), True)
 
-    def genitore(mac: str, ip: str, w: dict | None) -> tuple[str, str, bool]:
-        """(id del genitore, etichetta, certo) per un dispositivo o un AP."""
+    def genitore(mac: str, ip: str, w: dict | None) -> tuple[str, str, bool] | None:
+        """(id del genitore, etichetta, certo) per un dispositivo o un AP; None se non c'e' una misura."""
         if w and f"ap:{w.get('ap')}" in nodi:
             return f"ap:{w['ap']}", w.get("ssid") or "", True
         r = risultati.get(mac)
         if r and r.get("visto") and r.get("foglia"):
             sw, port = r["foglia"][0]
+            if sw in linea:   # uno switch in linea con Internet non ha dispositivi di casa: e' rumore di fondo
+                return None
             return f"sw:{sw}", f"porta {port}", True
-        return "opn", "", not porte
+        if not porte:
+            return "opn", "", True
+        if r and r.get("visto") and origine:   # nessun'altra porta si e' mossa: sta dal lato della sonda
+            return "opn", "", True
+        return None
 
     nascosti = 0
     for x in disp:
         if x["ip"] in ip_switch or x["ip"] in ip_ap and not x.get("wifi"):
             # E' uno switch o un AP: rinominato e collegato come tale.
-            if x["ip"] in ip_ap:
-                g, et, c = genitore(x["mac"], x["ip"], None)
-                arco(g, f"ap:{ip_ap[x['ip']]}", et, c)
+            if x["ip"] in ip_ap and (gen := genitore(x["mac"], x["ip"], None)):
+                arco(gen[0], f"ap:{ip_ap[x['ip']]}", gen[1], gen[2])
             continue
         if not x["online"]:
             nascosti += 1
             continue
         nid = f"d:{x['mac']}"
         w = x.get("wifi") or {}
+        rc = ((riconosciuti or {}).get("dispositivi") or {}).get(x["mac"]) or {}
         nodi[nid] = {"id": nid, "tipo": "wifi" if w else "lan", "nome": x["nome"], "ip": x["ip"], "mac": x["mac"],
                      "online": True, "produttore": x.get("produttore") or "", "mac_privato": bool(x.get("mac_privato")),
-                     "icona": tipo_dispositivo(x["nome"], x.get("produttore") or "", bool(w)),
+                     "icona": ICONA_RUOLO.get(rc.get("ruolo")) or tipo_dispositivo(x["nome"], x.get("produttore") or "", bool(w)),
+                     "os": rc.get("os") or "", "ruolo": rc.get("ruolo") or "",
                      "fonti": x.get("fonti") or [], "rete": x.get("rete") or "", "ssid": w.get("ssid") or "", "banda": w.get("band") or "",
                      "segnale": w.get("signal")}
-        g, et, c = genitore(x["mac"], x["ip"], x.get("wifi"))
-        arco(g, nid, et, c)
+        if gen := genitore(x["mac"], x["ip"], x.get("wifi")):
+            arco(gen[0], nid, gen[1], gen[2])
 
-    # AP senza dispositivo corrispondente: sotto il router, collegamento dedotto.
+    # Quello che non ha un collegamento misurato non si attacca a caso: resta in una lista a parte.
     con_padre = {a["a"] for a in archi}
-    for n in aps:
-        if f"ap:{n}" not in con_padre:
-            arco("opn", f"ap:{n}", "", False)
-    # Switch rimasti scollegati (non sono nell'origine): sotto il router, dedotto.
-    for n in switch:
-        i = f"sw:{n}"
-        if i not in {a["a"] for a in archi} and i != "sw:zyxel":
-            arco("opn", i, "", False)
-    return {"nodi": list(nodi.values()), "archi": archi, "nascosti": nascosti}
+    non_collocati = [n["id"] for n in nodi.values() if n["id"] not in con_padre and n["id"] not in ("internet", "opn")]
+    return {"nodi": list(nodi.values()), "archi": archi, "nascosti": nascosti, "non_collocati": non_collocati}

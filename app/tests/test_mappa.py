@@ -23,7 +23,7 @@ def test_porte_e_wifi():
     disp = [d("a", "1.1.1.1"), d("b", "1.1.1.2"), d("c", "1.1.1.3", wifi={"ap": "AP1", "ssid": "casa"}), d("o", "1.1.1.4", online=False)]
     r = costruisci(disp, {"AP1": {"ip": "9.9.9.9", "online": True}}, PORTE)
     assert padre(r, "d:a") == {"da": "sw:m", "a": "d:a", "porta": "porta 3", "certo": True}
-    assert padre(r, "d:b")["da"] == "opn" and not padre(r, "d:b")["certo"]
+    assert padre(r, "d:b") == {"da": "opn", "a": "d:b", "porta": "", "certo": True}   # ping ok, nessun'altra porta: lato sonda
     assert padre(r, "d:c")["da"] == "ap:AP1"
     assert r["nascosti"] == 1
     assert padre(r, "sw:m")["porta"] == "porta 4"
@@ -35,7 +35,7 @@ def test_switch_e_ap_non_sono_dispositivi():
     disp = [d("s", "10.0.0.3"), d("p", "9.9.9.9")]
     r = costruisci(disp, {"AP1": {"ip": "9.9.9.9", "online": True}}, PORTE)
     assert not any(n["id"] in ("d:s", "d:p") for n in r["nodi"])
-    assert padre(r, "ap:AP1")["da"] == "opn"
+    assert r["non_collocati"] == ["ap:AP1"]   # nessuna misura: non si inventa una linea
 
 
 def test_tipo_dispositivo():
@@ -50,3 +50,23 @@ def test_switch_fuori_dalla_lan_e_in_linea():
     r = costruisci([], {}, porte, lan="198.51.100.1/24")
     assert padre(r, "sw:z")["da"] == "internet" and padre(r, "opn")["da"] == "sw:z"
     assert padre(r, "sw:m")["da"] == "opn"   # ha la porta di partenza della sonda: sta dal lato LAN
+
+
+def test_senza_misura_non_collocato():
+    porte = {"switch": {"m": {"ip": "203.0.113.3"}, "s": {"ip": "203.0.113.4"}}, "origine": [["m", 4]], "dispositivi": {}}
+    r = costruisci([d("z", "1.1.1.9")], {}, porte)
+    assert set(r["non_collocati"]) == {"sw:s", "d:z"}
+
+
+def test_dispositivo_su_switch_in_linea_non_collocato():
+    porte = {"switch": {"z": {"ip": "203.0.113.81"}, "m": {"ip": "203.0.113.3"}}, "origine": [["m", 4]],
+             "dispositivi": {"a": {"visto": True, "foglia": [["z", 5]]}, "internet": {"visto": True, "porte": [["z", 5], ["z", 8]]}}}
+    r = costruisci([d("a", "1.1.1.1")], {}, porte)
+    assert r["non_collocati"] == ["d:a"]
+
+
+def test_ruolo_nmap_cambia_icona():
+    riconosciuti = {"dispositivi": {"a": {"os": "Ubuntu Linux", "ruolo": "Host Docker"}}}
+    r = costruisci([d("a", "1.1.1.1", nome="Realtek")], {}, None, riconosciuti=riconosciuti)
+    n = next(x for x in r["nodi"] if x["id"] == "d:a")
+    assert n["icona"] == "server" and n["os"] == "Ubuntu Linux" and n["ruolo"] == "Host Docker"
