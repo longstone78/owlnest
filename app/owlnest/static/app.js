@@ -204,13 +204,16 @@ const nomePorta = (p) => `${p[0]} porta ${p[1]}`;
 
 async function caricaPorte() {
   try { porte = await api("/api/porte"); } catch { return; }
-  const st = porte.stato, el = $("#porte-stato");
-  if (!el) return;
+  const st = porte.stato;
+  for (const el of document.querySelectorAll("#porte-stato, #mappa-stato")) aggiornaStatoPorte(el, st);
+  for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia")) b.disabled = !!(st?.in_corso || porte.richiesta);
+}
+
+function aggiornaStatoPorte(el, st) {
   if (st?.in_corso || porte.richiesta) el.textContent = st?.totale ? t("Ricerca delle porte") + `: ${st.fatti || 0}/${st.totale}` : t("Ricerca delle porte in attesa…");
   else if (st?.errore) el.textContent = t("Ricerca delle porte non riuscita") + `: ${st.errore}`;
   else if (porte.porte) el.textContent = t("Porte cercate") + ` ${quando(porte.porte.quando)}` + (porte.porte.origine?.length ? ` · ${t("punto di partenza")}: ${porte.porte.origine.map(nomePorta).join(", ")}` : "");
   else el.textContent = "";
-  $("#porte-avvia").disabled = !!(st?.in_corso || porte.richiesta);
 }
 
 function porteDi(mac) {
@@ -326,6 +329,7 @@ function pagina() {
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
+  if (p === "mappa") disegnaMappa();
   if (p === "dhcp") { disegnaDHCP(); disegnaIPv6(); }
   if (p === "vlan") disegnaVLAN();
   if (p === "eventi") disegnaEventi();
@@ -361,12 +365,124 @@ document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => {
   disegnaRete();
 }));
 window.onhashchange = pagina;
-$("#porte-avvia")?.addEventListener("click", async () => {
+for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia")) b.addEventListener("click", async () => {
   if (!confirm(t("Per qualche minuto owlnest manda molto traffico a ogni dispositivo per capire da quale porta passa. La rete puo' rallentare. Continuare?"))) return;
   try { await api("/api/porte/avvia", { method: "POST", body: "{}" }); } catch (e) { alert(e.message); }
   caricaPorte();
 });
-setInterval(() => { if (!$("#p-rete").hidden) caricaPorte(); }, 5000);
+setInterval(() => { if (!$("#p-rete").hidden || !$("#p-mappa").hidden) caricaPorte(); }, 5000);
+
+// Mappa: da sinistra (Internet) a destra. I dispositivi stanno in gruppi: una nuvola per ogni SSID, un riquadro per ogni porta di switch.
+const ICONE_MAPPA = { internet: "🌐", router: "🛡️", switch: "🔀", ap: "📡", telefono: "📱", pc: "💻", server: "🖥️", tv: "📺", stampante: "🖨️", iot: "💡", rete: "🔌", altro: "▫️" };
+const tinta = (s) => { let h = 0; for (const c of s || "") h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const corto = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+
+// il nome e' gia' il produttore (nome di ripiego): non si scrive due volte
+const ripete = (n) => !n.produttore || n.nome.toLowerCase().startsWith(n.produttore.toLowerCase().slice(0, 8));
+
+function nuvola(x, y, w, h) {
+  // contorno a "bolle": archi verso l'esterno, in senso orario, lungo i quattro lati
+  const kx = Math.max(2, Math.round(w / 22)), ky = Math.max(2, Math.round(h / 22)), dx = w / kx, dy = h / ky;
+  let d = `M${x},${y}`;
+  for (let i = 0; i < kx; i++) d += ` a${dx / 2},${dx / 2} 0 0 1 ${dx},0`;
+  for (let i = 0; i < ky; i++) d += ` a${dy / 2},${dy / 2} 0 0 1 0,${dy}`;
+  for (let i = 0; i < kx; i++) d += ` a${dx / 2},${dx / 2} 0 0 1 ${-dx},0`;
+  for (let i = 0; i < ky; i++) d += ` a${dy / 2},${dy / 2} 0 0 1 0,${-dy}`;
+  return d + "Z";
+}
+
+async function disegnaMappa() {
+  let m;
+  try { m = await api("/api/mappa"); } catch { return; }
+  await caricaPorte();
+  const nodi = new Map(m.nodi.map((n) => [n.id, n]));
+  const padre = new Map(), figli = new Map();
+  for (const a of m.archi) {
+    if (padre.has(a.a) || !nodi.has(a.da) || !nodi.has(a.a)) continue;
+    padre.set(a.a, a);
+    figli.set(a.da, [...(figli.get(a.da) || []), a.a]);
+  }
+  // Albero con i gruppi: i dispositivi di uno stesso padre e della stessa etichetta (SSID o porta) finiscono insieme.
+  const IT = 24, CAP = 30, PAD = 10, GW = 232, COLW = 270, MARG = 30;
+  const albero = (id) => {
+    const n = nodi.get(id), ids = figli.get(id) || [];
+    const kids = [], gruppi = new Map();
+    for (const c of ids) {
+      const cn = nodi.get(c);
+      if (cn.tipo === "lan" || cn.tipo === "wifi") {
+        const et = padre.get(c).porta;
+        const chiave = n.tipo === "ap" ? et || "Wi‑Fi" : et || "";
+        if (!gruppi.has(chiave)) gruppi.set(chiave, { kind: "gruppo", tipo: n.tipo === "ap" ? "nuvola" : "porta", titolo: chiave, items: [] });
+        gruppi.get(chiave).items.push(cn);
+      } else kids.push(albero(c));
+    }
+    const gs = [...gruppi.values()].map((g) => {
+      if (!g.titolo) g.titolo = t("Rete locale");
+      g.items.sort((a, b) => a.nome.localeCompare(b.nome));
+      g.h = CAP + g.items.length * IT + PAD;
+      if (g.tipo === "nuvola") g.bande = [...new Set(g.items.map((i) => i.banda).filter(Boolean))].join(" · ");
+      return g;
+    });
+    return { kind: "nodo", n, kids: [...kids, ...gs] };
+  };
+  const GAP = 18;
+  const alt = (x) => (x.kind === "gruppo" ? x.h + (x.tipo === "nuvola" ? 12 : 0) : Math.max(64, x.kids.reduce((s, k) => s + alt(k) + GAP, -GAP)));
+  const cx = new Map();
+  let maxProf = 0, bordi = [];
+  const colloca = (x, prof, top) => {
+    maxProf = Math.max(maxProf, prof);
+    const px = MARG + prof * COLW;
+    if (x.kind === "gruppo") { x.x = px; x.y = top + (x.tipo === "nuvola" ? 6 : 0); return x.y + x.h / 2; }
+    let t0 = top, ys = [];
+    for (const k of x.kids) { ys.push(colloca(k, prof + 1, t0)); t0 += alt(k) + GAP; }
+    const cy = ys.length ? (ys[0] + ys[ys.length - 1]) / 2 : top + 32;
+    x.x = px; x.cy = cy;
+    for (let i = 0; i < x.kids.length; i++) bordi.push({ da: x, a: x.kids[i], y2: ys[i] });
+    return cy;
+  };
+  const radice = albero("internet");
+  colloca(radice, 0, MARG);
+  const h = Math.max(160, alt(radice) + MARG * 2);
+  const w = MARG * 2 + maxProf * COLW + GW + 20;
+
+  const tip = (n) => esc([n.nome, n.ip, n.mac_privato ? t("MAC privato") : n.mac, n.produttore, n.rete, n.ssid && `${n.ssid} ${n.banda || ""}`.trim(), (n.fonti || []).join(", ")].filter(Boolean).join(" · "));
+  let svg = "";
+  for (const b of bordi) {
+    const p = b.da, q = b.a, x1 = p.x + 20, x2 = q.x - (q.kind === "gruppo" ? 0 : 20), mx = (x1 + x2) / 2;
+    const et = q.kind === "gruppo" ? "" : padre.get(q.n.id)?.porta || "";
+    const arco = q.kind === "gruppo" ? m.archi.find((a) => a.da === p.n.id && padre.get(a.a) === a && nodi.get(a.a).tipo !== "switch" && nodi.get(a.a).tipo !== "ap") : padre.get(q.n.id);
+    const certo = arco ? arco.certo : true;
+    svg += `<path class="arco ${certo ? "certo" : "dedotto"}" d="M${x1},${p.cy} C${mx},${p.cy} ${mx},${b.y2} ${x2},${b.y2}"/>`;
+    if (et) svg += `<text class="et" x="${mx}" y="${(p.cy + b.y2) / 2 - 5}" text-anchor="middle">${esc(et)}</text>`;
+  }
+  const disegna = (x) => {
+    if (x.kind === "nodo") {
+      const n = x.n, ic = ICONE_MAPPA[n.tipo] || ICONE_MAPPA.altro;
+      svg += `<g><title>${esc(n.nome)}${n.ip ? " · " + esc(n.ip) : ""}</title><rect class="nodo-${n.tipo}" x="${x.x - 20}" y="${x.cy - 20}" width="40" height="40" rx="${n.tipo === "ap" ? 20 : 9}"/>`
+        + `<text class="ico" x="${x.x}" y="${x.cy + 7}" text-anchor="middle">${ic}</text>`
+        + `<text x="${x.x}" y="${x.cy + 36}" text-anchor="middle" class="nome">${esc(corto(n.nome, 22))}</text></g>`;
+      x.kids.forEach(disegna);
+      return;
+    }
+    const col = x.tipo === "nuvola" ? tinta(x.titolo) : null;
+    const forma = x.tipo === "nuvola"
+      ? `<path d="${nuvola(x.x, x.y, GW, x.h)}" style="fill:hsl(${col} 70% 50% / .10);stroke:hsl(${col} 55% 48%);stroke-width:1.6"/>`
+      : `<rect class="riquadro" x="${x.x}" y="${x.y}" width="${GW}" height="${x.h}" rx="10"/>`;
+    svg += forma + `<text class="titolo" x="${x.x + 14}" y="${x.y + 19}">${x.tipo === "nuvola" ? "📶 " : ""}${esc(corto(x.titolo, 22))}${x.bande ? ` <tspan class="et">${esc(x.bande)}</tspan>` : ""}</text>`;
+    x.items.forEach((n, i) => {
+      const y = x.y + CAP + i * IT + 12;
+      svg += `<g data-mac="${esc(n.mac)}" class="chip"><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
+        + `<text x="${x.x + 34}" y="${y + 4}">${esc(corto(n.nome, ripete(n) ? 26 : 15))}</text>`
+        + (!ripete(n) && (n.produttore || n.mac_privato) ? `<text class="et" x="${x.x + GW - 12}" y="${y + 4}" text-anchor="end">${esc(corto(n.produttore || t("MAC privato"), 12))}</text>` : "") + `</g>`;
+    });
+  };
+  disegna(radice);
+  const el = $("#mappa-svg");
+  el.setAttribute("viewBox", `0 0 ${w} ${h}`); el.setAttribute("width", w); el.setAttribute("height", h);
+  el.innerHTML = svg;
+  $("#mappa-nota").textContent = m.nascosti ? `${m.nascosti} ${t("dispositivi non attivi non sono disegnati")}` : "";
+}
+
 caricaPorte();
 
 document.addEventListener("click", (ev) => { const e = ev.target.closest("[data-mac]"); if (e) dettaglio(e.dataset.mac); });

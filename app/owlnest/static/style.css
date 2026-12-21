@@ -194,3 +194,21 @@ html.i18n-attesa body { visibility: hidden; }
 input[type=checkbox]:disabled { filter: grayscale(1); opacity: .4; cursor: not-allowed; }
 .bande { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .bande label { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; color: var(--muted); }
+
+/* Mappa della rete */
+.mappa-box { overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+#mappa-svg text { fill: var(--text); font-size: 12px; }
+#mappa-svg .et { fill: var(--muted); font-size: 10.5px; }
+#mappa-svg .ico { font-size: 15px; }
+#mappa-svg .nome { font-weight: 600; font-size: 12px; }
+#mappa-svg .titolo { font-weight: 600; font-size: 12px; }
+#mappa-svg .arco { stroke: var(--off); stroke-width: 1.8; fill: none; }
+#mappa-svg .arco.certo { stroke: var(--accent); }
+#mappa-svg .arco.dedotto { stroke-dasharray: 6 5; }
+#mappa-svg .nodo-internet, #mappa-svg .nodo-router { fill: #dbeafe; stroke: var(--accent); stroke-width: 1.6; }
+#mappa-svg .nodo-switch { fill: #fef3c7; stroke: var(--warn); stroke-width: 1.6; }
+#mappa-svg .nodo-ap { fill: #dcfce7; stroke: var(--ok); stroke-width: 1.6; }
+#mappa-svg .riquadro { fill: var(--bg); stroke: var(--line); stroke-width: 1.4; }
+#mappa-svg .chip { cursor: pointer; }
+#mappa-svg .chip:hover text:not(.ico) { text-decoration: underline; }
+@media (prefers-color-scheme: dark) { #mappa-svg .nodo-internet, #mappa-svg .nodo-router, #mappa-svg .nodo-switch, #mappa-svg .nodo-ap { fill: #1b2029; } }

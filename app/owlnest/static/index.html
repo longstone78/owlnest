@@ -31,6 +31,7 @@
   <nav class="side" id="side">
     <a href="#panoramica" data-p="panoramica">Panoramica</a>
     <a href="#rete" data-p="rete">Rete domestica</a>
+    <a href="#mappa" data-p="mappa">Mappa della rete</a>
     <a href="#dhcp" data-p="dhcp">DHCP</a>
     <a href="#vlan" data-p="vlan">VLAN</a>
     <a href="#ap" data-p="ap">Wi‑Fi e access point</a>
@@ -191,6 +192,14 @@
       <h2>Registro modifiche</h2>
       <p class="muted">Ogni modifica fatta da owlnest, riuscita o no. Prima di ogni modifica OPNsense salva una revisione della configurazione: se il controllo dopo la modifica fallisce, owlnest torna da solo a quella revisione.</p>
       <table class="tab"><thead><tr><th>Quando</th><th>Azione</th><th>Dispositivo</th><th class="hide-s">Dettagli</th><th>Esito</th></tr></thead><tbody id="registro"></tbody></table>
+    </section>
+
+    <section id="p-mappa" class="pagina" hidden>
+      <h2>Mappa della rete</h2>
+      <p class="muted">Disegnata da quello che owlnest sa: dispositivi, access point e, dopo «Ricostruisci», le porte degli switch. Linea continua = misurato, tratteggiata = dedotto.</p>
+      <div class="filtri"><button class="btn piccolo" id="mappa-avvia">Ricostruisci la mappa</button><span class="muted" id="mappa-stato"></span></div>
+      <div class="mappa-box"><svg id="mappa-svg" role="img" aria-label="Mappa della rete"></svg></div>
+      <p class="muted" id="mappa-nota"></p>
     </section>
 
     <section id="p-porte" class="pagina" hidden>

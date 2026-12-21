@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from urllib.parse import parse_qs
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -28,6 +29,7 @@ from .servizi import (PROTOCOLLI, VPN, Inoltri, Sistema, qr_svg, valida_descrizi
                       valida_porta)
 from . import certificati as cert
 from . import config
+from .mappa import costruisci as costruisci_mappa
 from . import firmware as fw
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
@@ -613,6 +615,18 @@ async def api_porte(request: Request):
     utente(request)
     return {"porte": _json_o_none(_porte_file("porte.json")), "stato": _json_o_none(_porte_file("porte_stato.json")),
             "richiesta": _porte_file("porte_richiesta.json").exists()}
+
+
+@app.get("/api/mappa")
+async def api_mappa(request: Request):
+    utente(request)
+    aps = {n: {"ip": urlsplit(a.url).hostname or "", "online": bool((stato["ap"].get(n) or {}).get("online"))}
+           for n, a in ctx["aps"].items()}
+    try:
+        lan = rete_lan()
+    except ErroreAzione:
+        lan = ""
+    return costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan)
 
 
 @app.post("/api/porte/avvia")

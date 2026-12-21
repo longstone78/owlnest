@@ -744,5 +744,9 @@
  "Per qualche minuto owlnest manda molto traffico a ogni dispositivo per capire da quale porta passa. La rete puo' rallentare. Continuare?": "For a few minutes owlnest sends heavy traffic to every device to find which port it is on. The network may slow down. Continue?",
  "ricerca gia' in corso": "search already running",
  "ricerca porte switch": "switch port search",
- "{} porta {}": "{} port {}"
+ "{} porta {}": "{} port {}",
+ "Mappa della rete": "Network map",
+ "Disegnata da quello che owlnest sa: dispositivi, access point e, dopo «Ricostruisci», le porte degli switch. Linea continua = misurato, tratteggiata = dedotto.": "Drawn from what owlnest knows: devices, access points and, after “Rebuild”, the switch ports. Solid line = measured, dashed = inferred.",
+ "Ricostruisci la mappa": "Rebuild the map",
+ "dispositivi non attivi non sono disegnati": "inactive devices are not drawn"
 }

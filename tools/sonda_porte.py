@@ -118,12 +118,12 @@ class Nsdp:
         return ris
 
     def trova(self) -> dict:
-        """{nome: mac_bytes} degli switch che rispondono in broadcast."""
+        """{nome: (mac_bytes, ip)} degli switch che rispondono in broadcast."""
         out = {}
-        for tl in self._chiedi(b"\0" * 6, [0x0003, 0x0004], tutti=True):
+        for tl in self._chiedi(b"\0" * 6, [0x0003, 0x0004, 0x0006], tutti=True):
             if 4 in tl:
                 nome = tl.get(3, [b""])[0].rstrip(b"\0").decode(errors="replace").strip()
-                out[nome or tl[4][0].hex(":")] = tl[4][0]
+                out[nome or tl[4][0].hex(":")] = (tl[4][0], socket.inet_ntoa(tl[6][0]) if 6 in tl else "")
         return out
 
     def contatori(self, mac: bytes) -> dict:
@@ -132,16 +132,19 @@ class Nsdp:
 
 
 def prova(bersagli: list, env: dict, avanzamento) -> dict:
+    ip_sw = {}
     sorgenti = {}   # nome -> (funzione contatori, soglia in unita' del contatore, "pacchetti"/"byte")
     zy = None
     if env.get("SWITCH_ZYXEL_URL") and env.get("SWITCH_ZYXEL_PASSWORD"):
         zy = Zyxel(env["SWITCH_ZYXEL_URL"], env["SWITCH_ZYXEL_PASSWORD"])
         zy.accedi()
         sorgenti["zyxel"] = (zy.contatori, PING, "pacchetti")
+        ip_sw["zyxel"] = urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or ""
     try:
         ns = Nsdp()
-        for nome, mac in ns.trova().items():
+        for nome, (mac, ip) in ns.trova().items():
             sorgenti[nome] = ((lambda m=mac: ns.contatori(m)), PING * DIM, "byte")
+            ip_sw[nome] = ip
         def foto():
             return {n: f() for n, (f, _, _) in sorgenti.items()}
         t0 = time.time(); a = foto(); time.sleep(4); b = foto(); riposo = time.time() - t0
@@ -164,7 +167,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
                     if d > atteso * 0.6:
                         porte.append([n, p])
             risultati[t["mac"]] = {"visto": True, "porte": porte}
-        return {"switch": {n: {"unita": u} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati}
+        return {"switch": {n: {"unita": u, "ip": ip_sw.get(n, "")} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati}
     finally:
         if zy:
             zy.esci()
@@ -203,6 +206,7 @@ def main() -> None:
     if not ric.exists():
         return
     bersagli = json.loads(ric.read_text())["bersagli"]
+    bersagli.append({"mac": "internet", "ip": "1.1.1.1"})   # il percorso verso Internet: serve a trovare gli switch in linea
     ric.unlink()
     scrivi("porte_stato.json", {"in_corso": True, "fatti": 0, "totale": len(bersagli)})
     try:
