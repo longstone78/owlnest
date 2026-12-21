@@ -109,7 +109,9 @@
           <button data-f="offline">Non attivi</button>
         </div>
         <input id="cerca" type="search" placeholder="Cerca nome, IP o MAC">
+        <button class="btn piccolo grigio" id="porte-avvia" title="Manda per qualche secondo molto traffico a ogni dispositivo e guarda quali porte degli switch si muovono">Cerca le porte</button>
       </div>
+      <p class="muted" id="porte-stato"></p>
       <table class="tab">
         <thead><tr><th></th><th>Nome</th><th class="hide-s">Indirizzo IP</th><th>Connessione</th><th class="hide-s">MAC / produttore</th><th class="hide-s">Ultimo contatto</th></tr></thead>
         <tbody id="righe"></tbody>

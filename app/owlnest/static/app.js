@@ -199,6 +199,27 @@ function disegnaAP() {
   }).join("") || `<p class="muted">Nessun access point configurato.</p>`;
 }
 
+let porte = null;
+const nomePorta = (p) => `${p[0]} porta ${p[1]}`;
+
+async function caricaPorte() {
+  try { porte = await api("/api/porte"); } catch { return; }
+  const st = porte.stato, el = $("#porte-stato");
+  if (!el) return;
+  if (st?.in_corso || porte.richiesta) el.textContent = st?.totale ? t("Ricerca delle porte") + `: ${st.fatti || 0}/${st.totale}` : t("Ricerca delle porte in attesa…");
+  else if (st?.errore) el.textContent = t("Ricerca delle porte non riuscita") + `: ${st.errore}`;
+  else if (porte.porte) el.textContent = t("Porte cercate") + ` ${quando(porte.porte.quando)}` + (porte.porte.origine?.length ? ` · ${t("punto di partenza")}: ${porte.porte.origine.map(nomePorta).join(", ")}` : "");
+  else el.textContent = "";
+  $("#porte-avvia").disabled = !!(st?.in_corso || porte.richiesta);
+}
+
+function porteDi(mac) {
+  const r = porte?.porte?.dispositivi?.[mac];
+  if (!r) return "";
+  if (!r.visto) return t("non risponde ai ping");
+  return r.foglia?.length ? r.foglia.map(nomePorta).join(" · ") : t("sulla stessa macchina della sonda o dietro il suo stesso switch");
+}
+
 function dettaglio(mac) {
   const x = dati.dispositivi.find((d) => d.mac === mac);
   if (!x) return;
@@ -211,6 +232,7 @@ function dettaglio(mac) {
       <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
       <dt>Produttore</dt><dd>${esc(x.produttore || (x.mac_privato ? t("MAC privato") : "—"))}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
+      ${porteDi(x.mac) ? `<dt>Porta switch</dt><dd>${esc(porteDi(x.mac))}</dd>` : ""}
       ${w ? `<dt>Access point</dt><dd>${esc(nomeAP(w.ap))}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
         <dt>Segnale</dt><dd>${barre(w.tacche)}${esc(w.signal)} dBm</dd>
         <dt>Velocità ↓/↑</dt><dd>${bps((w.tx_rate || 0) * 1000)} / ${bps((w.rx_rate || 0) * 1000)}</dd>
@@ -339,6 +361,14 @@ document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => {
   disegnaRete();
 }));
 window.onhashchange = pagina;
+$("#porte-avvia")?.addEventListener("click", async () => {
+  if (!confirm(t("Per qualche minuto owlnest manda molto traffico a ogni dispositivo per capire da quale porta passa. La rete puo' rallentare. Continuare?"))) return;
+  try { await api("/api/porte/avvia", { method: "POST", body: "{}" }); } catch (e) { alert(e.message); }
+  caricaPorte();
+});
+setInterval(() => { if (!$("#p-rete").hidden) caricaPorte(); }, 5000);
+caricaPorte();
+
 document.addEventListener("click", (ev) => { const e = ev.target.closest("[data-mac]"); if (e) dettaglio(e.dataset.mac); });
 
 // --- fase 2b: porte aperte, VPN, aggiornamenti e backup ----------------------

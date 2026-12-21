@@ -730,5 +730,19 @@
  "spegni IPv6": "turn IPv6 off",
  "Funzione non ancora provata su una LAN vera: verificata solo su una VLAN di test. Accendendola la rete può fermarsi qualche secondo. Spegnendola, l'indirizzo resta su OPNsense fino al suo riavvio.": "Not yet tried on a real LAN: checked only on a test VLAN. Turning it on may stop the network for a few seconds. After turning it off, the address stays on OPNsense until it reboots.",
  "da provare": "to be tested",
- "MAC privato": "Private MAC"
+ "MAC privato": "Private MAC",
+ "Cerca le porte": "Find switch ports",
+ "Manda per qualche secondo molto traffico a ogni dispositivo e guarda quali porte degli switch si muovono": "Sends a burst of traffic to each device and watches which switch ports move",
+ "Ricerca delle porte": "Port search",
+ "Ricerca delle porte in attesa…": "Port search waiting to start…",
+ "Ricerca delle porte non riuscita": "Port search failed",
+ "Porte cercate": "Ports searched",
+ "punto di partenza": "starting point",
+ "non risponde ai ping": "does not answer pings",
+ "sulla stessa macchina della sonda o dietro il suo stesso switch": "on the probe's own machine or behind the same switch",
+ "Porta switch": "Switch port",
+ "Per qualche minuto owlnest manda molto traffico a ogni dispositivo per capire da quale porta passa. La rete puo' rallentare. Continuare?": "For a few minutes owlnest sends heavy traffic to every device to find which port it is on. The network may slow down. Continue?",
+ "ricerca gia' in corso": "search already running",
+ "ricerca porte switch": "switch port search",
+ "{} porta {}": "{} port {}"
 }

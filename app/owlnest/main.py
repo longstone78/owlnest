@@ -596,6 +596,38 @@ async def api_vlan(request: Request):
         raise HTTPException(502, "OPNsense non ha dato l'elenco delle VLAN") from e
 
 
+def _porte_file(nome: str) -> Path:
+    return Path(config.db()).parent / nome
+
+
+def _json_o_none(p: Path):
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+@app.get("/api/porte")
+async def api_porte(request: Request):
+    """Risultato dell'ultima ricerca delle porte degli switch (la fa tools/sonda_porte.py)."""
+    utente(request)
+    return {"porte": _json_o_none(_porte_file("porte.json")), "stato": _json_o_none(_porte_file("porte_stato.json")),
+            "richiesta": _porte_file("porte_richiesta.json").exists()}
+
+
+@app.post("/api/porte/avvia")
+async def api_porte_avvia(request: Request):
+    u = scrittura(request)
+    stato_p = _json_o_none(_porte_file("porte_stato.json")) or {}
+    if _porte_file("porte_richiesta.json").exists() or stato_p.get("in_corso"):
+        raise HTTPException(409, "ricerca gia' in corso")
+    bersagli = [{"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti() if x["online"] and x["ip"]]
+    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli}))
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="ricerca porte switch", oggetto="",
+                      dettagli={"dispositivi": len(bersagli)}, esito="ok")
+    return {"ok": True, "totale": len(bersagli)}
+
+
 @app.post("/api/vlan")
 async def api_vlan_nuova(request: Request):
     u = scrittura(request)
