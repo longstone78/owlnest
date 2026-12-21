@@ -748,5 +748,13 @@
  "Mappa della rete": "Network map",
  "Disegnata da quello che owlnest sa: dispositivi, access point e, dopo «Ricostruisci», le porte degli switch. Linea continua = misurato, tratteggiata = dedotto.": "Drawn from what owlnest knows: devices, access points and, after “Rebuild”, the switch ports. Solid line = measured, dashed = inferred.",
  "Ricostruisci la mappa": "Rebuild the map",
- "dispositivi non attivi non sono disegnati": "inactive devices are not drawn"
+ "dispositivi non attivi non sono disegnati": "inactive devices are not drawn",
+ "Collegamento dedotto. owlnest lo ritiene probabile ma non l'ha misurato, per esempio un dispositivo di cui non ha trovato la porta, o uno switch dal lato di Internet.": "Inferred link. owlnest thinks it is likely but did not measure it, for example a device whose port it could not find, or a switch on the Internet side.",
+ "Collegamento misurato. owlnest ha visto passare il traffico da quella porta dello switch, oppure il dispositivo è associato a quell'access point.": "Measured link. owlnest saw the traffic go through that switch port, or the device is associated with that access point.",
+ "I dispositivi collegati con un cavo alla stessa porta di uno switch.": "Devices wired to the same switch port.",
+ "I dispositivi collegati in Wi‑Fi alla stessa rete (SSID) di un access point.": "Devices on Wi‑Fi on the same network (SSID) of an access point.",
+ "Linea blu continua": "Solid blue line",
+ "Linea grigia tratteggiata": "Dashed grey line",
+ "Nuvola": "Cloud",
+ "Riquadro": "Box"
 }

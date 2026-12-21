@@ -199,6 +199,12 @@
       <p class="muted">Disegnata da quello che owlnest sa: dispositivi, access point e, dopo «Ricostruisci», le porte degli switch. Linea continua = misurato, tratteggiata = dedotto.</p>
       <div class="filtri"><button class="btn piccolo" id="mappa-avvia">Ricostruisci la mappa</button><span class="muted" id="mappa-stato"></span></div>
       <div class="mappa-box"><svg id="mappa-svg" role="img" aria-label="Mappa della rete"></svg></div>
+      <ul class="legenda" id="mappa-legenda">
+        <li><svg width="44" height="10"><path class="arco certo" d="M2,5 H42"/></svg><span><span class="lt">Linea blu continua</span> <span>Collegamento misurato. owlnest ha visto passare il traffico da quella porta dello switch, oppure il dispositivo è associato a quell'access point.</span></span></li>
+        <li><svg width="44" height="10"><path class="arco dedotto" d="M2,5 H42"/></svg><span><span class="lt">Linea grigia tratteggiata</span> <span>Collegamento dedotto. owlnest lo ritiene probabile ma non l'ha misurato, per esempio un dispositivo di cui non ha trovato la porta, o uno switch dal lato di Internet.</span></span></li>
+        <li><svg width="44" height="26"><rect class="riquadro" x="2" y="2" width="40" height="22" rx="6"/></svg><span><span class="lt">Riquadro</span> <span>I dispositivi collegati con un cavo alla stessa porta di uno switch.</span></span></li>
+        <li><svg width="44" height="26"><path d="M6,4 a6,6 0 0 1 12,0 a6,6 0 0 1 12,0 a6,6 0 0 1 8,6 a6,6 0 0 1 0,10 h-34 a6,6 0 0 1 0,-10 a6,6 0 0 1 2,-6Z" class="nuvola-leg"/></svg><span><span class="lt">Nuvola</span> <span>I dispositivi collegati in Wi‑Fi alla stessa rete (SSID) di un access point.</span></span></li>
+      </ul>
       <p class="muted" id="mappa-nota"></p>
     </section>
 

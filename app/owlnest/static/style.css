@@ -212,3 +212,13 @@ input[type=checkbox]:disabled { filter: grayscale(1); opacity: .4; cursor: not-a
 #mappa-svg .chip { cursor: pointer; }
 #mappa-svg .chip:hover text:not(.ico) { text-decoration: underline; }
 @media (prefers-color-scheme: dark) { #mappa-svg .nodo-internet, #mappa-svg .nodo-router, #mappa-svg .nodo-switch, #mappa-svg .nodo-ap { fill: #1b2029; } }
+.legenda { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.legenda li { display: flex; gap: 12px; align-items: center; font-size: .88rem; }
+.legenda svg { flex: none; }
+.legenda .arco { stroke: var(--off); stroke-width: 1.8; fill: none; }
+.legenda .arco.certo { stroke: var(--accent); }
+.legenda .arco.dedotto { stroke-dasharray: 6 5; }
+.legenda .riquadro { fill: var(--bg); stroke: var(--line); stroke-width: 1.4; }
+.legenda .nuvola-leg { fill: hsl(145 70% 50% / .12); stroke: hsl(145 55% 45%); stroke-width: 1.4; }
+.legenda .lt { font-weight: 600; margin-right: 4px; }
+.legenda li > span { display: block; }
