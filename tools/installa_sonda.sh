@@ -2,6 +2,7 @@
 # Da lanciare come root sulla macchina di owlnest: avvia la sonda delle porte appena owlnest scrive la richiesta.
 set -e
 command -v nmap >/dev/null || apt-get install -y nmap
+command -v traceroute >/dev/null || apt-get install -y traceroute
 APP=${1:-/opt/owlnest}
 cat > /etc/systemd/system/owlnest-sonda.service <<U
 [Unit]
@@ -20,5 +21,22 @@ Unit=owlnest-sonda.service
 [Install]
 WantedBy=multi-user.target
 U
+cat > /etc/systemd/system/owlnest-scoperta.service <<U
+[Unit]
+Description=owlnest: scoperta della rete
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $APP/tools/scoperta.py $APP
+TimeoutStartSec=0
+U
+cat > /etc/systemd/system/owlnest-scoperta.path <<U
+[Unit]
+Description=owlnest: richiesta di scoperta della rete
+[Path]
+PathExists=$APP/data/scoperta_richiesta.json
+Unit=owlnest-scoperta.service
+[Install]
+WantedBy=multi-user.target
+U
 systemctl daemon-reload
-systemctl enable --now owlnest-sonda.path
+systemctl enable --now owlnest-sonda.path owlnest-scoperta.path

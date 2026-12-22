@@ -10,6 +10,7 @@ services:
     volumes:
       - ./config:/config:ro          # aps.json, ca.pem (your local CA), opnsense.pem if needed
       - ./data:/data                 # SQLite: names, profiles, log of changes
+      - ./.env:/run/owlnest.env      # the device-login form writes ACCESSO_* lines here (the file must be writable by uid 10001)
     networks: [hub]
 
   caddy:

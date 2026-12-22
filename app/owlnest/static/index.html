@@ -199,10 +199,21 @@
       <h2>Mappa della rete</h2>
       <p class="muted">Disegnata da quello che owlnest sa: dispositivi, access point e, dopo «Ricostruisci», le porte degli switch. Linea continua = misurato, tratteggiata = dedotto.</p>
       <div class="filtri"><button class="btn piccolo" id="mappa-avvia">Ricostruisci la mappa</button><button class="btn piccolo grigio" id="mappa-riconosci">Riconosci i dispositivi</button><span class="muted" id="mappa-stato"></span></div>
+      <div class="filtri"><button class="btn piccolo" id="scoperta-avvia" title="Cerca ogni dispositivo con ARP, nmap, mDNS, SSDP, LLDP, SNMP e traceroute. Su reti grandi può durare ore.">Scopri la rete</button><span class="muted" id="scoperta-stato"></span></div>
+      <div id="scoperta-da" hidden>
+        <h3>Dispositivi da analizzare</h3>
+        <p class="muted">owlnest ha trovato questi apparati ma non ha ancora capito come sono collegati. Dai utente e password (o la community SNMP): restano solo sul server di owlnest e non vengono più mostrate.</p>
+        <div class="tabella"><table><tbody id="scoperta-righe"></tbody></table></div>
+      </div>
+      <div id="scoperta-cred-box" hidden>
+        <h3>Accessi salvati</h3>
+        <div class="tabella"><table><tbody id="scoperta-cred"></tbody></table></div>
+      </div>
       <div class="mappa-box"><svg id="mappa-svg" role="img" aria-label="Mappa della rete"></svg></div>
       <ul class="legenda" id="mappa-legenda">
         <li><svg width="44" height="10"><path class="arco certo" d="M2,5 H42"/></svg><span><span class="lt">Linea blu continua</span> <span>Collegamento misurato. owlnest ha visto passare il traffico da quella porta dello switch, oppure il dispositivo è associato a quell'access point.</span></span></li>
         <li><svg width="44" height="10"><path class="arco dedotto" d="M2,5 H42"/></svg><span><span class="lt">Linea grigia tratteggiata</span> <span>Collegamento dedotto. owlnest lo ritiene probabile ma non l'ha misurato: oggi succede solo per lo switch tra Internet e il router.</span></span></li>
+        <li><svg width="44" height="10"><path class="arco vlan" style="stroke:hsl(200 70% 55%)" d="M2,5 H42"/></svg><span><span class="lt">Linea punteggiata colorata</span> <span>Collegamento su una VLAN: colore e numero (VLAN 30) dicono quale. Una VLAN diversa da quella principale.</span></span></li>
         <li><svg width="44" height="26"><rect class="riquadro" x="2" y="2" width="40" height="22" rx="6"/></svg><span><span class="lt">Riquadro</span> <span>I dispositivi collegati con un cavo alla stessa porta di uno switch.</span></span></li>
         <li><svg width="44" height="26"><rect class="riquadro" x="2" y="2" width="40" height="22" rx="6" style="stroke-dasharray:4 4"/></svg><span><span class="lt">Non collocati</span> <span>Dispositivi, switch o access point di cui non c'è una misura: owlnest non li attacca a caso a una porta, restano in questa lista senza linee.</span></span></li>
         <li><svg width="44" height="26"><path d="M6,4 a6,6 0 0 1 12,0 a6,6 0 0 1 12,0 a6,6 0 0 1 8,6 a6,6 0 0 1 0,10 h-34 a6,6 0 0 1 0,-10 a6,6 0 0 1 2,-6Z" class="nuvola-leg"/></svg><span><span class="lt">Nuvola</span> <span>I dispositivi collegati in Wi‑Fi alla stessa rete (SSID) di un access point.</span></span></li>

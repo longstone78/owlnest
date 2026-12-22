@@ -207,11 +207,19 @@ input[type=checkbox]:disabled { filter: grayscale(1); opacity: .4; cursor: not-a
 #mappa-svg .arco.dedotto { stroke-dasharray: 6 5; }
 #mappa-svg .nodo-internet, #mappa-svg .nodo-router { fill: #dbeafe; stroke: var(--accent); stroke-width: 1.6; }
 #mappa-svg .nodo-switch { fill: #fef3c7; stroke: var(--warn); stroke-width: 1.6; }
+#mappa-svg .nodo-host { fill: #ede9fe; stroke: #7c3aed; stroke-width: 1.6; }
+#mappa-svg .arco.vlan { fill: none; stroke-width: 2; stroke-dasharray: 2 5; stroke-linecap: round; }
+#mappa-svg .vlan-etichetta { font-size: 10px; font-weight: 700; }
+#mappa-svg .porta { fill: none; stroke: var(--muted); stroke-width: 1; }
+#mappa-svg .porta.su { stroke: var(--accent); stroke-width: 1.6; }
+#mappa-svg .porta.usata { fill: var(--warn); stroke: var(--warn); }
+#mappa-svg .pn { font-size: 8px; fill: var(--muted); }
+#mappa-svg .pn.usata { fill: #fff; font-weight: 700; }
 #mappa-svg .nodo-ap { fill: #dcfce7; stroke: var(--ok); stroke-width: 1.6; }
 #mappa-svg .riquadro { fill: var(--bg); stroke: var(--line); stroke-width: 1.4; }
 #mappa-svg .chip { cursor: pointer; }
 #mappa-svg .chip:hover text:not(.ico) { text-decoration: underline; }
-@media (prefers-color-scheme: dark) { #mappa-svg .nodo-internet, #mappa-svg .nodo-router, #mappa-svg .nodo-switch, #mappa-svg .nodo-ap { fill: #1b2029; } }
+@media (prefers-color-scheme: dark) { #mappa-svg .nodo-internet, #mappa-svg .nodo-router, #mappa-svg .nodo-switch, #mappa-svg .nodo-ap, #mappa-svg .nodo-host { fill: #1b2029; } }
 .legenda { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
 .legenda li { display: flex; gap: 12px; align-items: center; font-size: .88rem; }
 .legenda svg { flex: none; }

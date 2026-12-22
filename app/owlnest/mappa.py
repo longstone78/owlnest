@@ -8,6 +8,7 @@ e' associato un client Wi-Fi); l'unico dedotto e' lo switch in linea con Interne
 
 import ipaddress
 import re
+from collections import Counter
 
 # (tipo, espressione su "nome produttore") in ordine di priorita': serve solo a scegliere l'icona.
 TIPI = (
@@ -34,10 +35,31 @@ ICONA_RUOLO = {"Hypervisor Proxmox VE": "server", "Hypervisor libvirt/KVM": "ser
                "Server di file": "server", "Broker MQTT": "server", "Mac (macOS)": "pc", "Stampante": "stampante"}
 
 
-def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: str = "OPNsense", lan: str = "", riconosciuti: dict | None = None) -> dict:
-    """aps: {nome: {"ip": str, "online": bool}}; porte: contenuto di porte.json oppure None."""
-    nodi = {"internet": {"id": "internet", "tipo": "internet", "nome": "Internet", "online": True},
-            "opn": {"id": "opn", "tipo": "router", "nome": opn, "online": True}}
+def ssid_vlan_da_uci(wireless: dict, rete: dict) -> dict[str, int]:
+    """{ssid: vlan} dalla configurazione UCI di un AP: wifi-iface -> interfaccia -> dispositivo (eth0.10, oppure un ponte che ha una porta eth0.10)."""
+    ponti = {x.get("name"): x.get("ports") or [] for x in rete.values() if x.get(".type") == "device"}
+    ifs = {k: x for k, x in rete.items() if x.get(".type") == "interface"}
+    out = {}
+    for w in wireless.values():
+        if w.get(".type") != "wifi-iface" or not w.get("ssid"):
+            continue
+        reti = w.get("network") or []
+        for nome in [reti] if isinstance(reti, str) else reti:
+            dev = (ifs.get(nome) or {}).get("device") or ""
+            for d in [dev, *ponti.get(dev, [])]:
+                if (m := re.search(r"\.(\d{1,4})$", d)):
+                    out.setdefault(w["ssid"], int(m.group(1)))
+    return out
+
+
+def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: str = "OPNsense", lan: str = "",
+               riconosciuti: dict | None = None, inventario: dict | None = None,
+               vlan: list[dict] | None = None, ssid_vlan: dict | None = None, scoperta: dict | None = None) -> dict:
+    """aps: {nome: {"ip": str, "online": bool}}; porte: contenuto di porte.json; inventario: inventario.json (host e ospiti)."""
+    hosts = (inventario or {}).get("host") or []
+    nodi = {"internet": {"id": "internet", "tipo": "internet", "nome": "Internet", "online": True}}
+    if not hosts:   # senza inventario OPNsense e' una scatola sola, come prima
+        nodi["opn"] = {"id": "opn", "tipo": "router", "nome": opn, "online": True}
     archi: list[dict] = []
 
     def arco(da: str, a: str, porta: str = "", certo: bool = True) -> None:
@@ -64,38 +86,132 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
 
     linea = sorted(n for n in in_linea if n in switch)
     prec = "internet"
-    for n in linea:   # Internet -> switch in linea -> router
+    for n in linea:   # Internet -> switch in linea
         arco(prec, f"sw:{n}", "", False)
         prec = f"sw:{n}"
-    arco(prec, "opn", "", not linea)
-    for n in switch:
-        if n in linea:
+    if not hosts:
+        arco(prec, "opn", "", not linea)
+        for n in switch:
+            if n in linea:
+                continue
+            porte_su = [f"porta {o[1]}" for o in origine if o[0] == n]
+            if porte_su:   # senza una misura lo switch resta tra i "non collocati": niente linea inventata
+                arco("opn", f"sw:{n}", " · ".join(porte_su), True)
+
+    mac_dev = {x["mac"].lower(): x for x in disp}
+    ip_dev = {x["ip"]: x for x in disp if x.get("ip")}
+    rc_di = lambda mac: ((riconosciuti or {}).get("dispositivi") or {}).get(mac) or {}
+
+    # --- scoperta: tabelle MAC lette dagli switch (SNMP o SSH): dicono con certezza su quale porta sta un MAC ---
+    sh = (scoperta or {}).get("host") or {}
+    righe = []
+    for ip, h in sh.items():
+        fonte = h.get("snmp") or h.get("ssh") or (h.get("driver") or {}).get("dati") or {}
+        if not fonte.get("fdb"):
             continue
-        porte_su = [f"porta {o[1]}" for o in origine if o[0] == n]
-        if porte_su:   # senza una misura lo switch resta tra i "non collocati": niente linea inventata
-            arco("opn", f"sw:{n}", " · ".join(porte_su), True)
+        sid = f"sw:{ip_switch[ip]}" if ip in ip_switch else f"sw:{ip}"
+        if sid not in nodi:   # uno switch che owlnest non conosceva
+            nodi[sid] = {"id": sid, "tipo": "switch", "nome": (h.get("snmp") or {}).get("nome") or ip, "ip": ip, "online": True}
+        su = {l.get("porta_locale") for l in (h.get("snmp") or {}).get("lldp", [])}   # porte verso altri switch: li' i MAC sono di passaggio
+        righe += [(sid, e["porta"], e["mac"].lower(), e.get("vlan"), e["porta"] in su) for e in fonte["fdb"]]
+    per_porta = Counter((r[0], r[1]) for r in righe)
+    fdb_di: dict[str, tuple] = {}
+    for sid, porta, mac, v, uplink in sorted(righe, key=lambda r: per_porta[(r[0], r[1])]):
+        if not uplink:
+            fdb_di.setdefault(mac, (sid, porta, v))
+
+    # --- host di virtualizzazione: scatola con dentro i suoi switch virtuali e gli ospiti ---
+    ip_host = {h["ip"] for h in hosts if h.get("ip")}
+    mac_host = {ip_dev[h["ip"]]["mac"].lower(): h["id"] for h in hosts if h.get("ip") in ip_dev}
+    mac_ospiti: set[str] = set()
+    spenti = 0
+    for h in hosts:
+        hid = f"h:{h['id']}"
+        nodi[hid] = {"id": hid, "tipo": "host", "nome": h["nome"], "ip": h.get("ip", ""), "online": True}
+        for g in h.get("guest") or []:
+            if g.get("nome") in aps:   # una VM che e' un access point: si disegna come AP, sotto il suo host
+                arco(hid, f"ap:{g['nome']}", "VM", True)
+                mac_ospiti.update((nic.get("mac") or "").lower() for nic in g.get("nic") or [])
+                continue
+            if g.get("stato") != "running":
+                spenti += 1
+                continue
+            for i, nic in enumerate(g.get("nic") or [{}]):
+                mac = (nic.get("mac") or "").lower()
+                if mac in mac_host:   # questa VM e' a sua volta un host: si disegna come host
+                    arco(hid, f"h:{mac_host[mac]}", "VM", True)
+                    continue
+                d = mac_dev.get(mac)
+                mac_mostrato = d["mac"] if d else ""
+                gid = f"g:{h['id']}:{g.get('id')}:{i}"
+                nodi[gid] = {"id": gid, "tipo": "lan", "nome": g.get("nome") or "?", "ip": (d or {}).get("ip") or nic.get("ip") or "",
+                             "mac": mac_mostrato, "online": True, "produttore": nic.get("nome", ""), "mac_privato": False,
+                             "icona": ICONA_RUOLO.get(rc_di(mac).get("ruolo")) or ("rete" if "opnsense" in (g.get("nome") or "").lower() else
+                                      tipo_dispositivo(g.get("nome") or "", "", False) if g.get("tipo") != "lxc" else "server"),
+                             "os": rc_di(mac).get("os") or "", "ruolo": rc_di(mac).get("ruolo") or "", "fonti": [], "rete": nic.get("bridge", ""),
+                             "ssid": "", "banda": "", "segnale": None, "vlan": int(nic["tag"]) if str(nic.get("tag") or "").isdigit() else None}
+                if mac:
+                    mac_ospiti.add(mac)
+                arco(hid, gid, f"{nic.get('bridge') or '?'} · switch virtuale", True)
+        if (h.get("servizi") or {}).get("docker"):
+            gid = f"g:{h['id']}:docker"
+            nodi[gid] = {"id": gid, "tipo": "lan", "nome": f"{h['servizi']['docker']} container Docker", "ip": "", "mac": "", "online": True,
+                         "produttore": "", "mac_privato": False, "icona": "server", "os": "", "ruolo": "", "fonti": [], "rete": "", "ssid": "",
+                         "banda": "", "segnale": None}
+            arco(hid, gid, "Docker · rete interna", True)
+    # cavi dichiarati: l'host con un cavo verso lo switch in linea sta a monte, gli altri stanno sotto il loro switch
+    for h in hosts:
+        hid, lan_cavi, monte = f"h:{h['id']}", [], False
+        for c in h.get("cavi") or []:
+            if f"sw:{c['switch']}" not in nodi:
+                continue
+            if c["switch"] in linea:
+                arco(f"sw:{c['switch']}", hid, c["nic"], False)
+                monte = True
+            else:
+                lan_cavi.append(c)
+        for c in lan_cavi:
+            if monte:
+                arco(hid, f"sw:{c['switch']}", f"{c['nic']} ↔ porta {c['porta']}", True)
+            else:
+                arco(f"sw:{c['switch']}", hid, f"porta {c['porta']} · {c['nic']}", True)
 
     def genitore(mac: str, ip: str, w: dict | None) -> tuple[str, str, bool] | None:
         """(id del genitore, etichetta, certo) per un dispositivo o un AP; None se non c'e' una misura."""
         if w and f"ap:{w.get('ap')}" in nodi:
             return f"ap:{w['ap']}", w.get("ssid") or "", True
+        if mac.lower() in fdb_di:
+            sid, porta, _ = fdb_di[mac.lower()]
+            return sid, f"porta {porta}", True
         r = risultati.get(mac)
         if r and r.get("visto") and r.get("foglia"):
             sw, port = r["foglia"][0]
             if sw in linea:   # uno switch in linea con Internet non ha dispositivi di casa: e' rumore di fondo
                 return None
             return f"sw:{sw}", f"porta {port}", True
+        if hosts:   # con gli host noti, "dal lato della sonda" non dice su quale cavo: niente linea
+            return None
         if not porte:
             return "opn", "", True
         if r and r.get("visto") and origine:   # nessun'altra porta si e' mossa: sta dal lato della sonda
             return "opn", "", True
         return None
 
-    nascosti = 0
+    nascosti = spenti
     for x in disp:
-        if x["ip"] in ip_switch or x["ip"] in ip_ap and not x.get("wifi"):
-            # E' uno switch o un AP: rinominato e collegato come tale.
-            if x["ip"] in ip_ap and (gen := genitore(x["mac"], x["ip"], None)):
+        if x["ip"] in ip_switch:   # uno switch: la sua porta verso l'alto e' l'unica porta nuova nel percorso
+            n = ip_switch[x["ip"]]
+            if not any(a["a"] == f"sw:{n}" for a in archi):
+                pp = (risultati.get(x["mac"]) or {}).get("porte", [])
+                su = [(s, q) for s, q in pp if s != n and s not in linea and (s, q) not in origine]
+                sue = [q for s, q in pp if s == n]
+                if len(su) == 1:
+                    arco(f"sw:{su[0][0]}", f"sw:{n}", f"porta {su[0][1]}" + (f" ↔ porta {sue[0]}" if sue else ""), True)
+            continue
+        if x["ip"] in ip_host or x["mac"].lower() in mac_ospiti:
+            continue   # e' gia' disegnato come host o come ospite
+        if x["ip"] in ip_ap and not x.get("wifi"):
+            if gen := genitore(x["mac"], x["ip"], None):
                 arco(gen[0], f"ap:{ip_ap[x['ip']]}", gen[1], gen[2])
             continue
         if not x["online"]:
@@ -103,7 +219,7 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             continue
         nid = f"d:{x['mac']}"
         w = x.get("wifi") or {}
-        rc = ((riconosciuti or {}).get("dispositivi") or {}).get(x["mac"]) or {}
+        rc = rc_di(x["mac"])
         nodi[nid] = {"id": nid, "tipo": "wifi" if w else "lan", "nome": x["nome"], "ip": x["ip"], "mac": x["mac"],
                      "online": True, "produttore": x.get("produttore") or "", "mac_privato": bool(x.get("mac_privato")),
                      "icona": ICONA_RUOLO.get(rc.get("ruolo")) or tipo_dispositivo(x["nome"], x.get("produttore") or "", bool(w)),
@@ -113,7 +229,69 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         if gen := genitore(x["mac"], x["ip"], x.get("wifi")):
             arco(gen[0], nid, gen[1], gen[2])
 
+    noti = {n.get("ip") for n in nodi.values()} | {x["ip"] for x in disp} | ip_host | set(ip_switch) | set(ip_ap)
+    famiglia = {"switch": "rete", "access point": "rete", "router": "rete", "hypervisor": "server", "nas": "server", "stampante": "stampante",
+                "telecamera": "iot", "tv/media": "tv", "telefono": "telefono", "pc": "pc", "server": "server"}
+    for ip, h in sh.items():
+        mac = (h.get("mac") or "").lower()
+        if ip in noti or not (h.get("tipo") or mac) or f"sw:{ip}" in nodi or mac in mac_dev or mac in mac_ospiti:
+            continue
+        nome = next(iter((h.get("mdns") or {}).get("nomi") or []), "") or (h.get("ssdp") or {}).get("friendlyName") or ip
+        nid = f"d:{mac or ip}"
+        nodi[nid] = {"id": nid, "tipo": "lan", "nome": nome, "ip": ip, "mac": mac, "online": True, "produttore": h.get("produttore") or "", "mac_privato": False,
+                     "icona": famiglia.get(h.get("tipo"), "altro"), "os": h.get("os") or "", "ruolo": h.get("ruolo") or "", "fonti": ["scoperta"],
+                     "rete": "", "ssid": "", "banda": "", "segnale": None}
+        if gen := genitore(mac, ip, None) if mac else None:
+            arco(gen[0], nid, gen[1], gen[2])
+    for sid, n in list(nodi.items()):   # vicini LLDP letti via SNMP: collegano switch a switch
+        for l in (sh.get(n.get("ip")) or {}).get("snmp", {}).get("lldp", []) if n["tipo"] == "switch" else []:
+            dest = next((d for d, x in nodi.items() if x["tipo"] == "switch" and x["nome"].lower() == (l.get("nome") or "").lower() and d != sid), None)
+            if dest and not any(a["a"] == dest for a in archi):
+                arco(sid, dest, f"porta {l['porta_locale']} ↔ porta {l.get('porta', '')}", True)
+
+    # VLAN: dal Wi-Fi (la rete ha una VLAN) o dall'indirizzo (sta nella sottorete di una VLAN di OPNsense)
+    reti_vlan = []
+    for v in vlan or []:
+        try:
+            reti_vlan.append((v["tag"], ipaddress.ip_interface(v["indirizzo"]).network))
+        except ValueError:
+            pass
+    for n in nodi.values():
+        if n["tipo"] not in ("lan", "wifi"):
+            continue
+        tag = (ssid_vlan or {}).get(n.get("ssid")) or n.get("vlan") or (fdb_di.get((n.get("mac") or "").lower()) or (0, 0, None))[2]
+        if not tag and n.get("ip") and not n["id"].startswith("g:"):   # un ospite puo' avere piu' indirizzi (un router): conta solo il tag della sua scheda
+            try:
+                tag = next((t for t, r in reti_vlan if ipaddress.ip_address(n["ip"]) in r), None)
+            except ValueError:
+                tag = None
+        n["vlan"] = tag
+    vl = {n["id"]: n.get("vlan") for n in nodi.values()}
+    for a in archi:
+        if vl.get(a["a"]):
+            a["vlan"] = vl[a["a"]]
+
+    # Porte degli switch: quelle usate da un collegamento (dal lato dello switch), quelle con il cavo inserito (dal driver) e quante ne ha.
+    for sid, nodo in [(k, x) for k, x in nodi.items() if x["tipo"] == "switch"]:
+        v = switch.get(nodo["nome"], {})
+        usate = set()
+        for a in archi:
+            num = re.findall(r"porta (\d+)", a["porta"])
+            if num and a["da"] == sid:
+                usate.add(int(num[0]))
+            if num and a["a"] == sid:
+                usate.add(int(num[-1]))
+        drv = ((sh.get(nodo.get("ip") or v.get("ip")) or {}).get("driver") or {}).get("dati") or {}
+        porte_drv = drv.get("porte") or []
+        nodo["usate"] = sorted(usate)
+        nodo["su"] = [x["n"] for x in porte_drv if x["su"]]
+        nodo["velocita"] = {str(x["n"]): x["velocita"] for x in porte_drv if x["su"] and x["velocita"]}
+        nodo["modello"] = (drv.get("info") or {}).get("modello", "")
+        nodo["n_porte"] = max([len(porte_drv) or (12 if v.get("unita") == "pacchetti" else 5 if v else 0), *usate])   # shortcut: senza driver, Zyxel XGS1250-12 / Netgear GS105E
+        if not nodo["n_porte"]:
+            del nodo["n_porte"]
+
     # Quello che non ha un collegamento misurato non si attacca a caso: resta in una lista a parte.
     con_padre = {a["a"] for a in archi}
     non_collocati = [n["id"] for n in nodi.values() if n["id"] not in con_padre and n["id"] not in ("internet", "opn")]
-    return {"nodi": list(nodi.values()), "archi": archi, "nascosti": nascosti, "non_collocati": non_collocati}
+    return {"nodi": list(nodi.values()), "archi": archi, "vlan": [{"tag": v["tag"], "nome": v.get("nome", "")} for v in vlan or []], "nascosti": nascosti, "non_collocati": non_collocati}

@@ -219,12 +219,74 @@ function aggiornaStatoPorte(el, st) {
 
 const riconosciutoDi = (mac) => porte?.riconosciuti?.dispositivi?.[mac];
 
+const PORTE_WEB = [80, 443, 3000, 5000, 8000, 8006, 8080, 8123, 8443, 9000, 9443, 10000], PORTE_TLS = [443, 8006, 8443, 9443];
+// indirizzi delle interfacce web di un dispositivo, dalle porte aperte trovate da nmap
+function linkWeb(x) {
+  return (riconosciutoDi(x.mac)?.servizi || []).filter((s) => PORTE_WEB.includes(s.porta) || /http/.test(s.nome))
+    .map((s) => `${s.ssl || PORTE_TLS.includes(s.porta) || /https|ssl/.test(s.nome) ? "https" : "http"}://${x.ip}:${s.porta}/`);
+}
+
 function porteDi(mac) {
   const r = porte?.porte?.dispositivi?.[mac];
   if (!r) return "";
   if (!r.visto) return t("non risponde ai ping");
   return r.foglia?.length ? r.foglia.map(nomePorta).join(" · ") : t("sulla stessa macchina della sonda o dietro il suo stesso switch");
 }
+
+const ACC_DRIVER_ETICHETTE = { "zyxel-xgs": "Zyxel", "netgear-plus": "Netgear Plus", opnsense: "OPNsense", openwrt: "OpenWrt" };
+
+function formAccesso(ip) {
+  return `<div class="card" id="acc-card" data-ip="${esc(ip)}"><h4>Accesso al dispositivo</h4>
+    <p class="nota-stato" id="acc-stato"></p>
+    <form id="f-acc">
+      <label>IP<input name="ip" class="mono" value="${esc(ip)}" required></label>
+      <label>Tipo<select name="driver"><option value="">${esc(t("riconosci da solo"))}</option></select></label>
+      <label>Utente<input name="utente" autocomplete="off" maxlength="64"></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" maxlength="128"></label>
+      <button class="btn" type="submit">${esc(t("Salva e prova"))}</button>
+      <p class="muted nota">${esc(t("Utente e password si salvano nel file .env di owlnest e non si mostrano più. Per OPNsense: utente = chiave API, password = segreto API."))}</p>
+      <p class="msg" id="m-acc"></p>
+    </form></div>`;
+}
+
+async function caricaAccesso(ip) {
+  const card = $("#acc-card");
+  if (!card) return;
+  try {
+    const r = await api("/api/accessi");
+    card.querySelector("[name=driver]").insertAdjacentHTML("beforeend", r.driver.map((d) => `<option value="${esc(d)}">${esc(ACC_DRIVER_ETICHETTE[d] || d)}</option>`).join(""));
+    const a = r.accessi.find((v) => v.ip === ip);
+    $("#acc-stato").textContent = !r.scrivibile ? t("Il file .env non è scrivibile da owlnest: l'accesso non si può salvare.")
+      : a ? `${t("Accesso salvato")}${a.utente ? " · " + a.utente : ""} · ${a.esito ? (a.esito.ok ? "✓ " + t("funziona") + (a.esito.driver ? " (" + a.esito.driver + ")" : "") : a.esito.errore) : t("mai provato")}` : t("Nessun accesso salvato.");
+    if (a) { card.querySelector("[name=utente]").value = a.utente; card.querySelector("[name=driver]").value = a.driver; }
+  } catch (e) { $("#acc-stato").textContent = e.message; }
+}
+
+function dettaglioIp(ip, nome) {   // nodo della mappa senza MAC (switch, host): serve solo il form di accesso
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}</h2><div class="card"><dl><dt>Indirizzo IP</dt><dd class="mono">${esc(ip)}</dd></dl></div><div class="azioni">${formAccesso(ip)}</div>`;
+  $("#dettaglio").hidden = false;
+  caricaAccesso(ip);
+}
+
+document.addEventListener("submit", async (ev) => {
+  if (ev.target.id !== "f-acc") return;
+  ev.preventDefault();
+  const f = new FormData(ev.target), m = $("#m-acc");
+  m.textContent = "…"; m.className = "msg";
+  try {
+    const r = await api("/api/accessi", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
+    ev.target.querySelector("[name=password]").value = "";
+    m.textContent = r.avviata ? t("Salvato. Provo l'accesso, ci vuole qualche decina di secondi.") : t("Salvato. C'è già una scoperta in corso: l'accesso sarà provato alla prossima.");
+    m.className = "msg ok";
+    const ip = f.get("ip");
+    for (let i = 0; i < 20 && r.avviata; i++) {   // aspetta la fine della prova (la sonda parte da sola)
+      await new Promise((ok) => setTimeout(ok, 5000));
+      const s = (await api("/api/scoperta")).stato;
+      if (s && !s.in_corso) break;
+    }
+    await caricaAccesso(ip);
+  } catch (e) { m.textContent = e.message; m.className = "msg err"; }
+});
 
 function dettaglio(mac) {
   const x = dati.dispositivi.find((d) => d.mac === mac);
@@ -241,6 +303,7 @@ function dettaglio(mac) {
       ${porteDi(x.mac) ? `<dt>Porta switch</dt><dd>${esc(porteDi(x.mac))}</dd>` : ""}
       ${riconosciutoDi(x.mac)?.os ? `<dt>Sistema</dt><dd>${esc(riconosciutoDi(x.mac).os)}</dd>` : ""}
       ${riconosciutoDi(x.mac)?.ruolo ? `<dt>Ruolo</dt><dd>${esc(riconosciutoDi(x.mac).ruolo)}</dd>` : ""}
+      ${x.ip && linkWeb(x).length ? `<dt>Interfaccia web</dt><dd>${linkWeb(x).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`).join("<br>")}</dd>` : ""}
       ${riconosciutoDi(x.mac)?.servizi?.length ? `<dt>Servizi</dt><dd class="mono">${riconosciutoDi(x.mac).servizi.map((s) => esc(`${s.porta} ${s.prodotto || s.nome}`)).join("<br>")}</dd>` : ""}
       ${w ? `<dt>Access point</dt><dd>${esc(nomeAP(w.ap))}</dd><dt>Wi‑Fi</dt><dd>${esc(w.ssid)} · ${esc(w.band)}</dd>
         <dt>Segnale</dt><dd>${barre(w.tacche)}${esc(w.signal)} dBm</dd>
@@ -268,6 +331,7 @@ function dettaglio(mac) {
         <p class="nota-stato">${x.bloccato ? "Bloccato: il dispositivo vede la rete di casa ma non Internet." : "Consentito."}</p>
         <button class="btn ${x.bloccato ? "verde" : "rosso"}" id="b-blocco">${x.bloccato ? "Riattiva Internet" : "Blocca Internet"}</button>
         <p class="msg" id="m-blocco"></p></div>
+      ${x.ip ? formAccesso(x.ip) : ""}
       <div class="card"><h4>Orari e protezione</h4><div id="profilo" class="modulo"><p class="muted">Carico…</p></div></div>
       ${w ? `<div class="card"><h4>Wi‑Fi</h4>
         <p class="nota-stato">Collegato a ${esc(nomeAP(w.ap))} su ${esc(w.band)}.</p>
@@ -280,6 +344,7 @@ function dettaglio(mac) {
           <p class="msg" id="m-wifi-disp"></p></div></div>` : ""}
     </div>`;
   $("#dettaglio").hidden = false;
+  if (x.ip) caricaAccesso(x.ip);
   $("#f-nome").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = new FormData(ev.target), b = ev.target.querySelector("button"), m = $("#m-nome");
@@ -335,7 +400,7 @@ function pagina() {
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
-  if (p === "mappa") disegnaMappa();
+  if (p === "mappa") { disegnaMappa(); caricaScoperta(); }
   if (p === "dhcp") { disegnaDHCP(); disegnaIPv6(); }
   if (p === "vlan") disegnaVLAN();
   if (p === "eventi") disegnaEventi();
@@ -379,7 +444,7 @@ for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia")) b.addEv
 setInterval(() => { if (!$("#p-rete").hidden || !$("#p-mappa").hidden) caricaPorte(); }, 5000);
 
 // Mappa: da sinistra (Internet) a destra. I dispositivi stanno in gruppi: una nuvola per ogni SSID, un riquadro per ogni porta di switch.
-const ICONE_MAPPA = { internet: "🌐", router: "🛡️", switch: "🔀", ap: "📡", telefono: "📱", pc: "💻", server: "🖥️", tv: "📺", stampante: "🖨️", iot: "💡", rete: "🔌", altro: "▫️" };
+const ICONE_MAPPA = { internet: "🌐", router: "🛡️", switch: "🔀", host: "🗄️", ap: "📡", telefono: "📱", pc: "💻", server: "🖥️", tv: "📺", stampante: "🖨️", iot: "💡", rete: "🔌", altro: "▫️" };
 const tinta = (s) => { let h = 0; for (const c of s || "") h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 const corto = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
@@ -395,6 +460,18 @@ function nuvola(x, y, w, h) {
   for (let i = 0; i < kx; i++) d += ` a${dx / 2},${dx / 2} 0 0 1 ${-dx},0`;
   for (let i = 0; i < ky; i++) d += ` a${dy / 2},${dy / 2} 0 0 1 0,${-dy}`;
   return d + "Z";
+}
+
+// fila di porte: piena = c'e' un collegamento misurato, vuota = nessun collegamento noto
+function porteSwitch(n, cx, y) {
+  const W = 13, G = 2, tot = n.n_porte * (W + G) - G;
+  let s = "";
+  for (let i = 1; i <= n.n_porte; i++) {
+    const x0 = cx - tot / 2 + (i - 1) * (W + G), uso = n.usate.includes(i), su = (n.su || []).includes(i), cl = uso ? "usata" : su ? "su" : "";
+    const tt = `${t("porta")} ${i}${n.velocita?.[i] ? " · " + n.velocita[i] : ""}${su ? " · " + t("cavo collegato") : n.su?.length ? " · " + t("scollegata") : ""}`;
+    s += `<g><title>${esc(tt)}</title><rect class="porta ${cl}" x="${x0}" y="${y}" width="${W}" height="${W}" rx="2"/><text class="pn ${cl}" x="${x0 + W / 2}" y="${y + 9.5}" text-anchor="middle">${i}</text></g>`;
+  }
+  return s;
 }
 
 async function disegnaMappa() {
@@ -417,9 +494,9 @@ async function disegnaMappa() {
       const cn = nodi.get(c);
       if (cn.tipo === "lan" || cn.tipo === "wifi") {
         const et = padre.get(c).porta;
-        const chiave = n.tipo === "ap" ? et || "Wi‑Fi" : et || "";
-        if (!gruppi.has(chiave)) gruppi.set(chiave, { kind: "gruppo", tipo: n.tipo === "ap" ? "nuvola" : "porta", titolo: chiave, items: [] });
-        gruppi.get(chiave).items.push(cn);
+        const chiave = n.tipo === "ap" ? et || "Wi‑Fi" : et || "", kk = `${chiave}|${cn.vlan || ""}`;
+        if (!gruppi.has(kk)) gruppi.set(kk, { kind: "gruppo", tipo: n.tipo === "ap" ? "nuvola" : "porta", titolo: chiave, vlan: cn.vlan || null, items: [] });
+        gruppi.get(kk).items.push(cn);
       } else kids.push(albero(c));
     }
     const gs = [...gruppi.values()].map((g) => {
@@ -432,7 +509,7 @@ async function disegnaMappa() {
     return { kind: "nodo", n, kids: [...kids, ...gs] };
   };
   const GAP = 18;
-  const alt = (x) => (x.kind === "gruppo" ? x.h + (x.tipo === "nuvola" ? 12 : 0) : Math.max(64, x.kids.reduce((s, k) => s + alt(k) + GAP, -GAP)));
+  const alt = (x) => (x.kind === "gruppo" ? x.h + (x.tipo === "nuvola" ? 12 : 0) : Math.max(x.n.tipo === "switch" ? 80 : 64, x.kids.reduce((s, k) => s + alt(k) + GAP, -GAP)));
   const cx = new Map();
   let maxProf = 0, bordi = [];
   const colloca = (x, prof, top) => {
@@ -460,7 +537,8 @@ async function disegnaMappa() {
     const et = q.kind === "gruppo" ? "" : padre.get(q.n.id)?.porta || "";
     const arco = padre.get(q.kind === "gruppo" ? q.items[0].id : q.n.id);
     const certo = arco ? arco.certo : true;
-    svg += `<path class="arco ${certo ? "certo" : "dedotto"}" d="M${x1},${p.cy} C${mx},${p.cy} ${mx},${b.y2} ${x2},${b.y2}"/>`;
+    const vl = arco?.vlan, stile = vl ? ` style="stroke:hsl(${tinta(String(vl))} 70% 55%)"` : "";
+    svg += `<path class="arco ${vl ? "vlan" : certo ? "certo" : "dedotto"}"${stile} d="M${x1},${p.cy} C${mx},${p.cy} ${mx},${b.y2} ${x2},${b.y2}"/>`;
     if (et) svg += `<text class="et" x="${mx}" y="${(p.cy + b.y2) / 2 - 5}" text-anchor="middle">${esc(et)}</text>`;
   }
   const disegna = (x) => {
@@ -468,7 +546,8 @@ async function disegnaMappa() {
       const n = x.n, ic = ICONE_MAPPA[n.tipo] || ICONE_MAPPA.altro;
       svg += `<g><title>${esc(n.nome)}${n.ip ? " · " + esc(n.ip) : ""}</title><rect class="nodo-${n.tipo}" x="${x.x - 20}" y="${x.cy - 20}" width="40" height="40" rx="${n.tipo === "ap" ? 20 : 9}"/>`
         + `<text class="ico" x="${x.x}" y="${x.cy + 7}" text-anchor="middle">${ic}</text>`
-        + `<text x="${x.x}" y="${x.cy + 36}" text-anchor="middle" class="nome">${esc(corto(n.nome, 22))}</text></g>`;
+        + `<text x="${x.x}" y="${x.cy + 36}" text-anchor="middle" class="nome">${esc(corto(n.nome, 22))}</text>`
+        + (n.tipo === "switch" && n.n_porte ? porteSwitch(n, x.x, x.cy + 44) : "") + `</g>`;
       x.kids.forEach(disegna);
       return;
     }
@@ -476,10 +555,10 @@ async function disegnaMappa() {
     const forma = x.tipo === "nuvola"
       ? `<path d="${nuvola(x.x, x.y, GW, x.h)}" style="fill:hsl(${col} 70% 50% / .10);stroke:hsl(${col} 55% 48%);stroke-width:1.6"/>`
       : `<rect class="riquadro" x="${x.x}" y="${x.y}" width="${GW}" height="${x.h}" rx="10"/>`;
-    svg += forma + `<text class="titolo" x="${x.x + 14}" y="${x.y + 19}">${x.tipo === "nuvola" ? "📶 " : ""}${esc(corto(x.titolo, 22))}${x.bande ? ` <tspan class="et">${esc(x.bande)}</tspan>` : ""}</text>`;
+    svg += forma + `<text class="titolo" x="${x.x + 14}" y="${x.y + 19}">${x.tipo === "nuvola" ? "📶 " : ""}${esc(corto(x.titolo, 27))}${x.vlan ? ` <tspan class="vlan-etichetta" style="fill:hsl(${tinta(String(x.vlan))} 70% 62%)">VLAN ${x.vlan}</tspan>` : ""}${x.bande ? ` <tspan class="et">${esc(x.bande)}</tspan>` : ""}</text>`;
     x.items.forEach((n, i) => {
       const y = x.y + CAP + i * IT + 12;
-      svg += `<g data-mac="${esc(n.mac)}" class="chip"><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
+      svg += `<g ${n.mac ? `data-mac="${esc(n.mac)}" class="chip"` : n.ip ? `data-ip="${esc(n.ip)}" data-nome="${esc(n.nome)}" class="chip"` : ""}><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
         + `<text x="${x.x + 34}" y="${y + 4}">${esc(corto(n.nome, ripete(n) ? 26 : 15))}</text>`
         + (!ripete(n) && (n.ruolo || n.produttore || n.mac_privato) ? `<text class="et" x="${x.x + GW - 12}" y="${y + 4}" text-anchor="end">${esc(corto(n.ruolo || n.produttore || t("MAC privato"), 14))}</text>` : "") + `</g>`;
     });
@@ -503,13 +582,64 @@ async function disegnaMappa() {
 
 caricaPorte();
 
+// --- scoperta della rete: avvio, dispositivi da analizzare, accessi salvati ---
+let scopertaTimer = null;
+async function caricaScoperta() {
+  let r;
+  try { r = await api("/api/scoperta"); } catch { return; }
+  const st = r.stato, vivo = st?.in_corso || r.richiesta;
+  $("#scoperta-avvia").disabled = !!vivo;
+  $("#scoperta-stato").textContent = vivo ? `${t("Scoperta in corso")}${st?.fase ? ` · ${st.fase}${st.totale ? ` ${st.fatti}/${st.totale}` : ""}` : ""}`
+    : st?.errore ? st.errore : r.quando ? `${r.host} ${t("dispositivi trovati")} · ${data(Date.parse(r.quando) / 1000)}` : "";
+  $("#scoperta-da").hidden = !r.da_analizzare.length;
+  $("#scoperta-righe").innerHTML = r.da_analizzare.map((x) => `<tr data-ip="${esc(x.ip)}">
+    <td><b>${esc(x.nome || x.produttore || x.ip)}</b><span class="sub mono">${esc(x.ip)}${x.mac ? " · " + esc(x.mac) : ""}</span><span class="sub">${esc(x.tipo)}${x.pagina?.titolo ? " · " + esc(x.pagina.titolo) : ""}</span></td>
+    <td><select class="sc-tipo">${x.metodi.includes("ssh") ? `<option value="ssh">SSH</option>` : ""}${x.metodi.includes("web") ? `<option value="web">Web</option>` : ""}<option value="snmp">SNMP</option></select></td>
+    <td><input class="sc-utente" placeholder="${esc(t("utente"))}" autocomplete="off"> <input class="sc-pw" type="password" placeholder="${esc(t("password"))}" autocomplete="new-password"><input class="sc-comm" placeholder="community" hidden></td>
+    <td><button class="btn piccolo sc-vai">${esc(t("Analizza"))}</button></td></tr>`).join("");
+  $("#scoperta-cred-box").hidden = !r.credenziali.length;
+  $("#scoperta-cred").innerHTML = r.credenziali.map((c) => `<tr><td class="mono">${esc(c.ip)}</td><td>${esc(c.tipo.toUpperCase())}${c.utente ? " · " + esc(c.utente) : ""}</td>
+    <td>${c.esito ? (c.esito.ok ? "✓ " + esc(t("funziona")) : esc(c.esito.errore || t("non riuscito"))) : "—"}</td>
+    <td><button class="btn piccolo rosso sc-del" data-id="${esc(c.id)}">${esc(t("Elimina"))}</button></td></tr>`).join("");
+  clearTimeout(scopertaTimer);
+  if (vivo) scopertaTimer = setTimeout(caricaScoperta, 6000);
+}
+
+$("#scoperta-avvia").addEventListener("click", async () => {
+  if (!confirm(t("owlnest cerca ogni dispositivo della rete con tutti i metodi che conosce. Su reti grandi può durare ore e genera traffico. Continuare?"))) return;
+  try { await api("/api/scoperta/avvia", { method: "POST", body: "{}" }); } catch (e) { alert(e.message); }
+  caricaScoperta();
+});
+$("#scoperta-da").addEventListener("change", (ev) => {
+  if (!ev.target.classList.contains("sc-tipo")) return;
+  const tr = ev.target.closest("tr"), snmp = ev.target.value === "snmp";
+  tr.querySelector(".sc-comm").hidden = !snmp; tr.querySelector(".sc-utente").hidden = snmp; tr.querySelector(".sc-pw").hidden = snmp;
+});
+$("#scoperta-da").addEventListener("click", async (ev) => {
+  const b = ev.target.closest(".sc-vai"); if (!b) return;
+  const tr = b.closest("tr"), tipo = tr.querySelector(".sc-tipo").value;
+  try {
+    await api("/api/scoperta/credenziali", { method: "POST", body: JSON.stringify({ ip: tr.dataset.ip, tipo, utente: tr.querySelector(".sc-utente").value, password: tr.querySelector(".sc-pw").value, community: tr.querySelector(".sc-comm").value }) });
+    tr.querySelector(".sc-pw").value = "";
+  } catch (e) { alert(e.message); }
+  caricaScoperta();
+});
+$("#scoperta-cred").addEventListener("click", async (ev) => {
+  const b = ev.target.closest(".sc-del"); if (!b) return;
+  try { await api(`/api/scoperta/credenziali/${b.dataset.id}/elimina`, { method: "POST", body: "{}" }); } catch (e) { alert(e.message); }
+  caricaScoperta();
+});
+
 for (const b of document.querySelectorAll("#riconosci-avvia, #mappa-riconosci")) b.addEventListener("click", async () => {
   if (!confirm(t("owlnest scansiona ogni dispositivo con nmap per capire che sistema ha e che servizi offre. Dura qualche minuto. Continuare?"))) return;
   try { await api("/api/porte/avvia", { method: "POST", body: JSON.stringify({ modo: "nmap" }) }); } catch (e) { alert(e.message); }
   caricaPorte();
 });
 
-document.addEventListener("click", (ev) => { const e = ev.target.closest("[data-mac]"); if (e) dettaglio(e.dataset.mac); });
+document.addEventListener("click", (ev) => {
+  const e = ev.target.closest("[data-mac]"), i = ev.target.closest("[data-ip]");
+  if (e) dettaglio(e.dataset.mac); else if (i) dettaglioIp(i.dataset.ip, i.dataset.nome);
+});
 
 // --- fase 2b: porte aperte, VPN, aggiornamenti e backup ----------------------
 function msg(sel, testo, tipo = "") { const m = $(sel); m.className = `msg ${tipo}`; m.textContent = testo; }

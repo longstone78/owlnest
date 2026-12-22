@@ -247,10 +247,13 @@ def leggi_nmap(xml: str) -> dict:
     return out
 
 
+PORTE_NMAP = "21-23,25,53,80,111,135,139,161,443,445,515,631,1883,2049,3000,3128,3389,5000,5001,5357,5900,7070,8000,8006,8080,8123,8443,8888,9000,9090,9100,9443,10000,16509"
+
+
 def riconosci(bersagli: list, avanzamento) -> dict:
     avanzamento(0, 1, "nmap")
     ips = sorted({t["ip"] for t in bersagli if t.get("ip")})
-    r = subprocess.run(["nmap", "-O", "--osscan-guess", "-sV", "--version-light", "-F", "-T4", "-Pn", "-oX", "-", *ips],
+    r = subprocess.run(["nmap", "-O", "--osscan-guess", "-sV", "--version-light", "-p", PORTE_NMAP, "-T4", "-Pn", "-oX", "-", *ips],
                        capture_output=True, text=True, timeout=1500)
     trovati = leggi_nmap(r.stdout) if r.stdout.strip() else {}
     return {"dispositivi": {t["mac"]: trovati[t["ip"]] for t in bersagli if t.get("ip") in trovati}}

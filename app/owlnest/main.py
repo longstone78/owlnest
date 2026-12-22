@@ -6,9 +6,11 @@ import hashlib
 import hmac
 import json
 import logging
+import ipaddress
 import os
 import re
 import secrets
+import socket
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -21,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import totp
+from . import accessi_env, totp
 from .azioni import ErroreAzione, Scrittura, nome_host, valida_ip_lan, valida_mac, valida_nome_libero
 from .merge import qualita_segnale, unisci_dispositivi
 from .registro import Registro
@@ -29,7 +31,7 @@ from .servizi import (PROTOCOLLI, VPN, Inoltri, Sistema, qr_svg, valida_descrizi
                       valida_porta)
 from . import certificati as cert
 from . import config
-from .mappa import costruisci as costruisci_mappa
+from .mappa import costruisci as costruisci_mappa, ssid_vlan_da_uci
 from . import firmware as fw
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
@@ -627,8 +629,31 @@ async def api_mappa(request: Request):
         lan = rete_lan()
     except ErroreAzione:
         lan = ""
-    return costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan,
-                            riconosciuti=_json_o_none(_porte_file("riconosciuti.json")))
+    try:
+        vlan = await ctx["vlan"].elenco()
+    except Exception as e:   # OPNsense senza i privilegi VLAN: la mappa funziona lo stesso
+        log.info("mappa: VLAN non lette: %s", e)
+        vlan = []
+    ssid_vlan = {}
+    if ctx.get("ow"):
+        try:
+            ssid_vlan = {r["ssid"]: r["vlan"] for r in map(reti.leggi, await reti.elenco(ctx["ow"])) if r["vlan"]}
+        except Exception as e:
+            log.info("mappa: VLAN delle reti Wi-Fi non lette: %s", e)
+    async def dall_ap(nome: str) -> dict:   # reti non create da owlnest (es. un SSID di prova): la VLAN si legge dall'AP
+        try:
+            w = (await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "wireless"})).get("values") or {}
+            n = (await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "network"})).get("values") or {}
+            return ssid_vlan_da_uci(w, n)
+        except Exception as e:
+            log.info("mappa: VLAN dell'AP %s non lette: %s", nome, e)
+            return {}
+    for d in await asyncio.gather(*(dall_ap(n) for n in ctx["aps"])):
+        for k, v in d.items():
+            ssid_vlan.setdefault(k, v)
+    return costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
+                            riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
+                            inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
 
 
 @app.post("/api/porte/avvia")
@@ -646,6 +671,162 @@ async def api_porte_avvia(request: Request):
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
                       oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")
     return {"ok": True, "totale": len(bersagli)}
+
+
+def _gestiti() -> list[str]:
+    """Indirizzi che owlnest gia' gestisce da solo (switch, access point, OPNsense): la scoperta non li chiede come "da analizzare"."""
+    ips = [v.get("ip") for v in ((_json_o_none(_porte_file("porte.json")) or {}).get("switch") or {}).values()]
+    ips += [urlsplit(a.url).hostname for a in ctx["aps"].values()]
+    ips.append(urlsplit(os.environ.get("OPNSENSE_URL", "")).hostname)
+    out = []
+    for i in filter(None, ips):
+        try:
+            out.append(socket.gethostbyname(i))   # gli AP e OPNsense possono essere indicati per nome
+        except OSError:
+            pass
+    return out
+
+
+def _accessi_noti() -> list[dict]:
+    """Le credenziali che owlnest ha gia' (switch, OPNsense, access point): servono ai driver, passano solo dentro la richiesta e la sonda la cancella subito."""
+    e, out = os.environ, []
+    def add(url: str, driver: str, **campi) -> None:
+        host = urlsplit(url).hostname if "//" in url else url
+        try:
+            out.append({"id": f"auto:{host}", "ip": socket.gethostbyname(host), "tipo": "web", "driver": driver, **campi})
+        except (OSError, TypeError):
+            pass
+    for v in ("ZYXEL", "NETGEAR1", "NETGEAR2"):
+        if e.get(f"SWITCH_{v}_URL"):
+            add(e[f"SWITCH_{v}_URL"], "zyxel-xgs" if v == "ZYXEL" else "netgear-plus", password=e.get(f"SWITCH_{v}_PASSWORD", ""))
+    if e.get("OPNSENSE_URL"):
+        add(e["OPNSENSE_URL"], "opnsense", utente=e.get("OPNSENSE_KEY", ""), password=e.get("OPNSENSE_SECRET", ""))
+    for a in ctx["aps"].values():
+        add(a.url, "openwrt", utente=e.get("UBUS_HUB_USER", ""), password=e.get("UBUS_HUB_PASSWORD", ""))
+    for v in accessi_env.leggi(accessi_env.percorso_env()):   # quelli inseriti dalla scheda del dispositivo: sostituiscono i precedenti dello stesso IP
+        out = [o for o in out if o["ip"] != v["ip"]]
+        out.append({"id": f"env:{v['ip']}", "ip": v["ip"], "tipo": "web", "driver": v.get("driver", ""), "utente": v.get("utente", ""), "password": v.get("password", "")})
+    return out
+
+
+def _avvia_scoperta(richiesta: dict) -> None:
+    if _porte_file("scoperta_richiesta.json").exists() or (_json_o_none(_porte_file("scoperta_stato.json")) or {}).get("in_corso"):
+        raise HTTPException(409, "scoperta gia' in corso")
+    _porte_file("scoperta_richiesta.json").write_text(json.dumps({**richiesta, "gestiti": _gestiti(), "accessi_noti": _accessi_noti()}))
+
+
+@app.get("/api/scoperta")
+async def api_scoperta(request: Request):
+    utente(request)
+    ris = _json_o_none(_porte_file("scoperta.json")) or {}
+    cred = _json_o_none(_porte_file("credenziali.json")) or []
+    esiti = ris.get("esiti") or {}
+    da = []
+    for ip in ris.get("da_analizzare") or []:
+        h = ris["host"][ip]
+        da.append({"ip": ip, "mac": h.get("mac", ""), "produttore": h.get("produttore", ""), "tipo": h.get("tipo", ""), "os": h.get("os", ""),
+                   "metodi": h.get("analizzabile_con", []), "pagina": next(iter(h.get("web") or []), {}),
+                   "nome": next(iter((h.get("mdns") or {}).get("nomi") or []), "")})
+    return {"stato": _json_o_none(_porte_file("scoperta_stato.json")), "richiesta": _porte_file("scoperta_richiesta.json").exists(),
+            "quando": ris.get("quando"), "host": len(ris.get("host") or {}), "da_analizzare": da,
+            "credenziali": [{"id": c["id"], "ip": c["ip"], "tipo": c["tipo"], "utente": c.get("utente", ""), "esito": esiti.get(c["id"])} for c in cred]}
+
+
+DRIVER_NOMI = ("zyxel-xgs", "netgear-plus", "opnsense", "openwrt")   # shortcut: elenco fisso, i driver stanno in tools/ (non nell'immagine); aggiornarlo se ne arriva uno
+
+
+@app.get("/api/accessi")
+async def api_accessi(request: Request):
+    """Gli accessi salvati nel .env, senza password, con l'esito dell'ultima analisi."""
+    utente(request)
+    esiti = (_json_o_none(_porte_file("scoperta.json")) or {}).get("esiti") or {}
+    return {"driver": DRIVER_NOMI, "scrivibile": os.access(accessi_env.percorso_env(), os.W_OK),
+            "accessi": [{"ip": v["ip"], "driver": v.get("driver", ""), "utente": v.get("utente", ""), "esito": esiti.get(f"env:{v['ip']}")}
+                        for v in accessi_env.leggi(accessi_env.percorso_env())]}
+
+
+@app.post("/api/accessi")
+async def api_accessi_salva(request: Request):
+    """Salva ip, utente e password di un dispositivo nel .env e prova subito l'accesso."""
+    u = scrittura(request)
+    dati = await request.json()
+    try:
+        ip = str(ipaddress.ip_address(str(dati.get("ip", "")).strip()))
+    except ValueError as e:
+        raise HTTPException(400, "indirizzo non valido") from e
+    driver, nome_utente, password = str(dati.get("driver", "")), str(dati.get("utente", ""))[:64], str(dati.get("password", ""))[:128]
+    if driver and driver not in DRIVER_NOMI:
+        raise HTTPException(400, "driver sconosciuto")
+    try:
+        accessi_env.salva(accessi_env.percorso_env(), ip, driver, nome_utente, password)
+    except FileNotFoundError as e:
+        raise HTTPException(409, "il file .env non e' montato nel contenitore: vedi docker-compose.yml") from e
+    except PermissionError as e:
+        raise HTTPException(409, "il file .env non e' scrivibile dal contenitore") from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="accesso a un dispositivo salvato", oggetto=ip, dettagli={"driver": driver or "automatico", "utente": nome_utente}, esito="ok")
+    try:
+        _avvia_scoperta({"solo": [ip]})
+        return {"ok": True, "avviata": True}
+    except HTTPException:   # una scoperta e' gia' in corso: l'accesso e' salvato e sara' usato alla prossima
+        return {"ok": True, "avviata": False}
+
+
+@app.post("/api/scoperta/avvia")
+async def api_scoperta_avvia(request: Request):
+    u = scrittura(request)
+    try:
+        dati = await request.json()
+    except ValueError:
+        dati = {}
+    try:
+        reti_ = [str(ipaddress.ip_network(r.strip(), strict=False)) for r in dati.get("reti") or []]
+    except ValueError as e:
+        raise HTTPException(400, f"rete non valida: {e}") from e
+    _avvia_scoperta({"reti": reti_, "ascolto": 45, "max_minuti": min(int(dati.get("max_minuti") or 180), 1440)})
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="scoperta della rete", oggetto="", dettagli={"reti": reti_ or "locali"}, esito="ok")
+    return {"ok": True}
+
+
+@app.post("/api/scoperta/credenziali")
+async def api_scoperta_credenziali(request: Request):
+    """Salva utente e password (o community SNMP) di un dispositivo e lancia subito l'analisi di quel dispositivo."""
+    u = scrittura(request)
+    dati = await request.json()
+    ip, tipo = str(dati.get("ip", "")).strip(), dati.get("tipo")
+    try:
+        if ip != "*":
+            ip = str(ipaddress.ip_address(ip))
+    except ValueError as e:
+        raise HTTPException(400, "indirizzo non valido") from e
+    if tipo not in ("ssh", "snmp", "web"):
+        raise HTTPException(400, "tipo non valido")
+    voce = {"id": secrets.token_hex(6), "ip": ip, "tipo": tipo, "utente": str(dati.get("utente", ""))[:64],
+            "password": str(dati.get("password", ""))[:128], "community": str(dati.get("community", ""))[:64]}
+    if tipo in ("ssh", "web") and not voce["password"] or tipo == "ssh" and not voce["utente"]:
+        raise HTTPException(400, "servono utente e password")
+    if tipo == "snmp" and not voce["community"]:
+        raise HTTPException(400, "serve la community")
+    p = _porte_file("credenziali.json")
+    cred = _json_o_none(p) or []
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # le password degli apparati: solo root, mai restituite dall'API
+    with os.fdopen(fd, "w") as f:
+        json.dump([*cred, voce], f)
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="credenziali di un dispositivo", oggetto=ip, dettagli={"tipo": tipo, "utente": voce["utente"]}, esito="ok")
+    if ip != "*":
+        _avvia_scoperta({"solo": [ip]})
+    return {"ok": True, "id": voce["id"]}
+
+
+@app.post("/api/scoperta/credenziali/{cid}/elimina")
+async def api_scoperta_credenziali_elimina(cid: str, request: Request):
+    u = scrittura(request)
+    p = _porte_file("credenziali.json")
+    cred = _json_o_none(p) or []
+    p.write_text(json.dumps([c for c in cred if c["id"] != cid]))
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="credenziali eliminate", oggetto=cid, dettagli={}, esito="ok")
+    return {"ok": True}
 
 
 @app.post("/api/vlan")

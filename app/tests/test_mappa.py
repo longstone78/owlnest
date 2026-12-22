@@ -70,3 +70,77 @@ def test_ruolo_nmap_cambia_icona():
     r = costruisci([d("a", "1.1.1.1", nome="Realtek")], {}, None, riconosciuti=riconosciuti)
     n = next(x for x in r["nodi"] if x["id"] == "d:a")
     assert n["icona"] == "server" and n["os"] == "Ubuntu Linux" and n["ruolo"] == "Host Docker"
+
+
+INV = {"host": [
+    {"id": "h1", "nome": "h1", "ip": "198.51.100.2", "guest": [
+        {"id": 100, "nome": "router", "tipo": "qemu", "stato": "running",
+         "nic": [{"nome": "net0", "mac": "02:00:00:00:00:01", "bridge": "vmbr0"}, {"nome": "net1", "mac": "02:00:00:00:00:02", "bridge": "vmbr1"}]},
+        {"id": 101, "nome": "AP1", "tipo": "qemu", "stato": "stopped", "nic": []}],
+     "cavi": [{"nic": "nic0", "switch": "s", "porta": 1}, {"nic": "nic1", "switch": "z", "porta": None}]},
+    {"id": "h2", "nome": "h2", "ip": "198.51.100.3", "ospitato_da": "h3", "guest": [], "cavi": []},
+    {"id": "h3", "nome": "h3", "ip": "198.51.100.4", "servizi": {"docker": 3}, "cavi": [{"nic": "e0", "switch": "s", "porta": 4}],
+     "guest": [{"id": 1, "nome": "x", "tipo": "qemu", "stato": "running", "nic": [{"nome": "net0", "mac": "02:00:00:00:00:09", "bridge": "br0"}]}]}]}
+
+
+def test_inventario_host_ospiti_e_cavi():
+    porte = {"switch": {"s": {"ip": "198.51.100.10", "unita": "byte"}, "z": {"ip": "203.0.113.81", "unita": "pacchetti"}},
+             "origine": [], "dispositivi": {"internet": {"visto": True, "porte": [["z", 5]], "foglia": [["z", 5]]}}}
+    r = costruisci([d("02:00:00:00:00:09", "198.51.100.3")], {"AP1": {"ip": "", "online": False}}, porte, lan="198.51.100.0/24", inventario=INV)
+    arc = {(a["da"], a["a"]): a for a in r["archi"]}
+    assert "opn" not in {n["id"] for n in r["nodi"]}
+    assert arc[("sw:z", "h:h1")]["certo"] is False                       # a monte, dedotto
+    assert arc[("h:h1", "sw:s")]["porta"] == "nic0 ↔ porta 1"              # LAN dell'host
+    assert arc[("sw:s", "h:h3")]["porta"] == "porta 4 · e0"
+    assert ("h:h3", "h:h2") in arc and ("h:h1", "ap:AP1") in arc           # VM annidata, VM che e' un AP
+    assert sum(1 for a in r["archi"] if a["a"].startswith("g:h1:100")) == 2   # router su due switch virtuali
+    assert any(n["nome"] == "3 container Docker" for n in r["nodi"])
+    s = next(n for n in r["nodi"] if n["id"] == "sw:s")
+    assert s["usate"] == [1, 4] and s["n_porte"] == 5
+    assert not any(n["id"] == "d:02:00:00:00:09" for n in r["nodi"])        # l'ospite non compare due volte
+
+
+def test_vlan_da_ssid_e_da_sottorete():
+    aps = {"AP1": {"ip": "198.51.100.9", "online": True}}
+    wifi = d("a", "198.51.100.40", wifi={"ap": "AP1", "ssid": "ospiti", "band": "2,4 GHz", "signal": -50})
+    lan = d("b", "10.99.30.5")
+    r = costruisci([wifi, lan], aps, None, vlan=[{"tag": 30, "nome": "x", "indirizzo": "10.99.30.1/24"}], ssid_vlan={"ospiti": 20})
+    v = {n["id"]: n.get("vlan") for n in r["nodi"]}
+    assert v["d:a"] == 20 and v["d:b"] == 30
+    assert {a["a"]: a.get("vlan") for a in r["archi"]}["d:a"] == 20
+
+
+def test_tabella_mac_dello_switch_decide_la_porta():
+    porte = {"switch": {"s": {"ip": "198.51.100.10", "unita": "byte"}}, "origine": [], "dispositivi": {}}
+    scoperta = {"host": {"198.51.100.10": {"snmp": {"nome": "s", "lldp": [{"porta_locale": "7", "nome": "altro", "porta": "1"}],
+                                                      "fdb": [{"mac": "aa:aa:aa:00:00:01", "porta": "3", "vlan": 30}, {"mac": "aa:aa:aa:00:00:01", "porta": "7", "vlan": 30},
+                                                              {"mac": "aa:aa:aa:00:00:02", "porta": "7", "vlan": None}]}},
+                          "198.51.100.77": {"mac": "aa:aa:aa:00:00:03", "tipo": "stampante", "mdns": {"nomi": ["hp-stampa"], "servizi": []}}}}
+    r = costruisci([d("aa:aa:aa:00:00:01", "198.51.100.50"), d("aa:aa:aa:00:00:02", "198.51.100.51")], {}, porte, scoperta=scoperta)
+    arc = {a["a"]: a for a in r["archi"]}
+    assert arc["d:aa:aa:aa:00:00:01"]["da"] == "sw:s" and arc["d:aa:aa:aa:00:00:01"]["porta"] == "porta 3"
+    assert "d:aa:aa:aa:00:00:02" not in arc          # visto solo su una porta verso un altro switch: non e' la sua porta
+    assert arc["d:aa:aa:aa:00:00:01"].get("vlan") == 30
+    assert next(n for n in r["nodi"] if n["id"] == "d:aa:aa:aa:00:00:03")["nome"] == "hp-stampa"   # trovato dalla scoperta, owlnest non lo conosceva
+
+
+def test_ssid_vlan_dal_uci_dell_ap():
+    from owlnest.mappa import ssid_vlan_da_uci
+    w = {"a": {".type": "wifi-iface", "ssid": "ospiti", "network": ["sedeA"]}, "b": {".type": "wifi-iface", "ssid": "casa", "network": ["lan"]},
+         "c": {".type": "wifi-iface", "ssid": "senza"}, "d": {".type": "wifi-iface", "ssid": "diretta", "network": "v20"}}
+    n = {"x": {".type": "device", "name": "br-sedeA", "ports": ["lan1.10"]}, "y": {".type": "interface", ".name": "sedeA", "device": "br-sedeA"},
+         "z": {".type": "interface", "device": "br-lan"}, "lan": {".type": "interface", "device": "br-lan"}, "v20": {".type": "interface", "device": "eth1.20"}}
+    n["sedeA"] = n.pop("y")
+    assert ssid_vlan_da_uci(w, n) == {"ospiti": 10, "diretta": 20}
+
+
+def test_porte_su_dal_driver_e_tabella_mac():
+    porte = {"switch": {"s": {"ip": "198.51.100.10", "unita": "byte"}}, "origine": [], "dispositivi": {}}
+    scoperta = {"host": {"198.51.100.10": {"tipo": "switch", "driver": {"nome": "x", "dati": {
+        "info": {"modello": "GS999"}, "porte": [{"n": i, "nome": str(i), "su": i in (1, 3), "velocita": "1 Gbps"} for i in range(1, 9)],
+        "fdb": [{"mac": "aa:aa:aa:00:00:09", "porta": "3", "vlan": None}]}}}}}
+    r = costruisci([d("aa:aa:aa:00:00:09", "198.51.100.60")], {}, porte, scoperta=scoperta)
+    s = next(n for n in r["nodi"] if n["id"] == "sw:s")
+    assert s["n_porte"] == 8 and s["su"] == [1, 3] and s["modello"] == "GS999" and s["velocita"] == {"1": "1 Gbps", "3": "1 Gbps"}
+    assert {a["a"]: a["porta"] for a in r["archi"]}["d:aa:aa:aa:00:00:09"] == "porta 3"
+    assert not any(n.get("ip") == "198.51.100.10" and n["tipo"] != "switch" for n in r["nodi"])   # lo switch non compare anche come dispositivo
