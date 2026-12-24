@@ -48,3 +48,25 @@ def test_esegui_non_si_fida_del_driver():
     r = drivers.esegui(finto(errore=KeyError("k")), "x", {"password": "p"})
     assert not r["ok"] and "KeyError" in r["errore"]
     assert not drivers.esegui(finto(risultato="no"), "x", {"password": "p"})["ok"]
+
+
+def test_piano_porta_sposta_una_porta_di_vlan():
+    v = {1: {"porte": {1, 2, 3}, "tagged": set()}}
+    cambiate, pvid = drivers.piano_porta(v, {1: 1, 2: 1, 3: 1}, 2, 10, [20])
+    assert cambiate == {1: {"porte": {1, 3}, "tagged": set()}, 10: {"porte": {2}, "tagged": set()}, 20: {"porte": {2}, "tagged": {2}}} and pvid == {2: 10}
+    assert drivers.piano_porta(v, {2: 1}, 2, 1, []) == ({}, {})   # niente da cambiare
+    with pytest.raises(drivers.ErroreDriver):
+        drivers.piano_porta(v, {}, 2, 5000, [])
+
+
+def test_openwrt_modello_vlan():
+    m = next(x for x in drivers.carica() if x.MANIFEST["nome"] == "openwrt")
+    dev = {f"lan{i}": {"devtype": "dsa"} for i in range(1, 5)}
+    rete = {"a": {".type": "device", "type": "bridge", "name": "br-lan", "ports": ["lan1", "lan2", "lan3", "lan4"]}}
+    r = m._modello_vlan(rete, dev)
+    assert not r["filtra"] and r["vlan"][1]["porte"] == {1, 2, 3, 4} and r["motivo"] == ""
+    rete["b"] = {".type": "bridge-vlan", "device": "br-lan", "vlan": "10", "ports": ["lan2:u*", "lan1:t"]}
+    r = m._modello_vlan(rete, dev)
+    assert r["filtra"] and r["vlan"][10] == {"porte": {1, 2}, "tagged": {1}} and r["pvid"][2] == 10
+    rete["c"] = {".type": "device", "type": "bridge", "name": "br-x", "ports": ["lan1.20"]}
+    assert "sottointerfacce" in m._modello_vlan(rete, dev)["motivo"]

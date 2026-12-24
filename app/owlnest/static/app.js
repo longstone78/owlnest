@@ -235,6 +235,55 @@ function porteDi(mac) {
 
 const ACC_DRIVER_ETICHETTE = { "zyxel-xgs": "Zyxel", "netgear-plus": "Netgear Plus", opnsense: "OPNsense", openwrt: "OpenWrt" };
 
+function cartaVlan() {
+  return `<div class="card" id="vlan-card" hidden><h4>${esc(t("VLAN delle porte"))}</h4><p class="nota-stato" id="vlan-nota"></p>
+    <table class="tab-vlan"><thead><tr><th>${esc(t("Porta"))}</th><th>${esc(t("Stato"))}</th><th>${esc(t("VLAN senza tag"))}</th><th>${esc(t("VLAN con tag"))}</th><th></th></tr></thead><tbody id="vlan-righe"></tbody></table>
+    <p class="msg" id="m-vlan"></p></div>`;
+}
+
+async function caricaVlanPorte(ip) {
+  const card = $("#vlan-card");
+  if (!card) return;
+  try {
+    const r = await api(`/api/vlan-porte?ip=${encodeURIComponent(ip)}`);
+    card.hidden = !r.porte.length;
+    if (!r.porte.length) return;
+    const tag = (n) => r.vlan.filter((v) => (v.tagged || []).includes(n)).map((v) => v.id).join(", ");
+    $("#vlan-nota").textContent = r.info.nota_vlan || (r.scrive ? "" : t("Si leggono ma da qui non si cambiano."));
+    $("#vlan-righe").innerHTML = r.porte.map((p) => `<tr data-porta="${p.n}" data-su="${p.su ? 1 : 0}"><td>${esc(p.nome)}</td><td>${p.su ? "● " + esc(p.velocita || t("collegata")) : "○"}</td>
+      <td><input class="v-pvid" type="number" min="1" max="4094" value="${esc(p.pvid ?? "")}" ${r.scrive ? "" : "disabled"}></td>
+      <td><input class="v-tag" value="${esc(tag(p.n))}" placeholder="10, 20" ${r.scrive ? "" : "disabled"}></td>
+      <td>${r.scrive ? `<button class="btn piccolo v-ok">${esc(t("Applica"))}</button>` : ""}</td></tr>`).join("");
+    card.dataset.ip = ip;
+  } catch (e) { card.hidden = true; }
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest(".v-ok");
+  if (!b) return;
+  const tr = b.closest("tr"), card = $("#vlan-card"), m = $("#m-vlan");
+  const corpo = { ip: card.dataset.ip, porta: +tr.dataset.porta, pvid: +tr.querySelector(".v-pvid").value,
+    tagged: tr.querySelector(".v-tag").value.split(/[ ,]+/).filter(Boolean).map(Number), conferma: false };
+  if (tr.dataset.su === "1") {
+    if (!confirm(t("La porta ha un cavo collegato. Cambiarle la VLAN può far cadere il collegamento: se è quello da cui gestisci questo apparato o la rete, perdi l'accesso. Continuare?"))) return;
+    corpo.conferma = true;
+  }
+  b.disabled = true; m.className = "msg"; m.textContent = t("Applico… la sonda ci mette qualche decina di secondi.");
+  try {
+    const r = await api("/api/vlan-porte", { method: "POST", body: JSON.stringify(corpo) });
+    for (let i = 0; i < 30; i++) {
+      await new Promise((ok) => setTimeout(ok, 3000));
+      const e = await api("/api/vlan-porte/esito");
+      if (e.id === r.id) {
+        m.textContent = e.ok ? t("Fatto. Lo stato qui sotto è riletto dall'apparato.") : e.errore; m.className = "msg " + (e.ok ? "ok" : "err");
+        await caricaVlanPorte(card.dataset.ip);
+        break;
+      }
+    }
+  } catch (er) { m.textContent = er.message; m.className = "msg err"; }
+  b.disabled = false;
+});
+
 function formAccesso(ip) {
   return `<div class="card" id="acc-card" data-ip="${esc(ip)}"><h4>Accesso al dispositivo</h4>
     <p class="nota-stato" id="acc-stato"></p>
@@ -244,7 +293,7 @@ function formAccesso(ip) {
       <label>Utente<input name="utente" autocomplete="off" maxlength="64"></label>
       <label>Password<input name="password" type="password" autocomplete="new-password" maxlength="128"></label>
       <button class="btn" type="submit">${esc(t("Salva e prova"))}</button>
-      <p class="muted nota">${esc(t("Utente e password si salvano nel file .env di owlnest e non si mostrano più. Per OPNsense: utente = chiave API, password = segreto API."))}</p>
+      <p class="muted nota">${esc(t("Utente e password restano salvati in owlnest e non si mostrano più. Per OPNsense: utente = chiave API, password = segreto API."))}</p>
       <p class="msg" id="m-acc"></p>
     </form></div>`;
 }
@@ -256,16 +305,16 @@ async function caricaAccesso(ip) {
     const r = await api("/api/accessi");
     card.querySelector("[name=driver]").insertAdjacentHTML("beforeend", r.driver.map((d) => `<option value="${esc(d)}">${esc(ACC_DRIVER_ETICHETTE[d] || d)}</option>`).join(""));
     const a = r.accessi.find((v) => v.ip === ip);
-    $("#acc-stato").textContent = !r.scrivibile ? t("Il file .env non è scrivibile da owlnest: l'accesso non si può salvare.")
+    $("#acc-stato").textContent = !r.scrivibile ? t("owlnest non riesce a salvare l'accesso: controlla i permessi del file di configurazione.")
       : a ? `${t("Accesso salvato")}${a.utente ? " · " + a.utente : ""} · ${a.esito ? (a.esito.ok ? "✓ " + t("funziona") + (a.esito.driver ? " (" + a.esito.driver + ")" : "") : a.esito.errore) : t("mai provato")}` : t("Nessun accesso salvato.");
     if (a) { card.querySelector("[name=utente]").value = a.utente; card.querySelector("[name=driver]").value = a.driver; }
   } catch (e) { $("#acc-stato").textContent = e.message; }
 }
 
 function dettaglioIp(ip, nome) {   // nodo della mappa senza MAC (switch, host): serve solo il form di accesso
-  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}</h2><div class="card"><dl><dt>Indirizzo IP</dt><dd class="mono">${esc(ip)}</dd></dl></div><div class="azioni">${formAccesso(ip)}</div>`;
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}</h2><div class="card"><dl><dt>Indirizzo IP</dt><dd class="mono">${esc(ip)}</dd></dl></div><div class="azioni">${cartaVlan()}${formAccesso(ip)}</div>`;
   $("#dettaglio").hidden = false;
-  caricaAccesso(ip);
+  caricaAccesso(ip); caricaVlanPorte(ip);
 }
 
 document.addEventListener("submit", async (ev) => {
@@ -285,6 +334,9 @@ document.addEventListener("submit", async (ev) => {
       if (s && !s.in_corso) break;
     }
     await caricaAccesso(ip);
+    await caricaVlanPorte(ip);   // la prova ha riletto l'apparato: porte e VLAN compaiono subito
+    const a = (await api("/api/accessi")).accessi.find((v) => v.ip === ip);
+    if (r.avviata && a && a.esito) { m.textContent = a.esito.ok ? t("Accesso riuscito: le impostazioni dell'apparato sono qui sopra.") : a.esito.errore; m.className = "msg " + (a.esito.ok ? "ok" : "err"); }
   } catch (e) { m.textContent = e.message; m.className = "msg err"; }
 });
 
@@ -331,7 +383,7 @@ function dettaglio(mac) {
         <p class="nota-stato">${x.bloccato ? "Bloccato: il dispositivo vede la rete di casa ma non Internet." : "Consentito."}</p>
         <button class="btn ${x.bloccato ? "verde" : "rosso"}" id="b-blocco">${x.bloccato ? "Riattiva Internet" : "Blocca Internet"}</button>
         <p class="msg" id="m-blocco"></p></div>
-      ${x.ip ? formAccesso(x.ip) : ""}
+      ${x.ip ? cartaVlan() + formAccesso(x.ip) : ""}
       <div class="card"><h4>Orari e protezione</h4><div id="profilo" class="modulo"><p class="muted">Carico…</p></div></div>
       ${w ? `<div class="card"><h4>Wi‑Fi</h4>
         <p class="nota-stato">Collegato a ${esc(nomeAP(w.ap))} su ${esc(w.band)}.</p>
@@ -344,7 +396,7 @@ function dettaglio(mac) {
           <p class="msg" id="m-wifi-disp"></p></div></div>` : ""}
     </div>`;
   $("#dettaglio").hidden = false;
-  if (x.ip) caricaAccesso(x.ip);
+  if (x.ip) { caricaAccesso(x.ip); caricaVlanPorte(x.ip); }
   $("#f-nome").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = new FormData(ev.target), b = ev.target.querySelector("button"), m = $("#m-nome");

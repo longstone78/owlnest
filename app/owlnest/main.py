@@ -773,6 +773,55 @@ async def api_accessi_salva(request: Request):
         return {"ok": True, "avviata": False}
 
 
+def _dati_driver(ip: str) -> dict:
+    return (((_json_o_none(_porte_file("scoperta.json")) or {}).get("host") or {}).get(ip) or {}).get("driver", {}).get("dati") or {}
+
+
+@app.get("/api/vlan-porte")
+async def api_vlan_porte(request: Request, ip: str):
+    """Porte e VLAN di un apparato, come le ha lette il suo driver nell'ultima scoperta (senza password)."""
+    utente(request)
+    d = _dati_driver(ip)
+    return {"info": d.get("info", {}), "porte": d.get("porte", []), "vlan": d.get("vlan", []), "vlan_per_porta": d.get("vlan_per_porta"), "scrive": bool(d.get("scrive_vlan"))}
+
+
+@app.post("/api/vlan-porte")
+async def api_vlan_porte_imposta(request: Request):
+    """VLAN senza tag e con tag di una porta di un apparato gestito: la sonda la scrive e rilegge lo stato."""
+    u = scrittura(request)
+    dati = await request.json()
+    try:
+        ip = str(ipaddress.ip_address(str(dati.get("ip", "")).strip()))
+        porta, pvid = int(dati["porta"]), int(dati["pvid"])
+        tagged = sorted({int(x) for x in dati.get("tagged") or []})
+    except (ValueError, KeyError, TypeError) as e:
+        raise HTTPException(400, "dati non validi") from e
+    if not all(1 <= v <= 4094 for v in [pvid, *tagged]):
+        raise HTTPException(400, "le VLAN vanno da 1 a 4094")
+    d = _dati_driver(ip)
+    p = next((x for x in d.get("porte", []) if x["n"] == porta), None)
+    if not d.get("scrive_vlan") or p is None:
+        raise HTTPException(409, (d.get("info") or {}).get("nota_vlan") or "questo apparato non si imposta da qui, oppure non e' stato ancora letto")
+    if p["su"] and not dati.get("conferma"):
+        raise HTTPException(409, "la porta ha un cavo collegato, cambiarle la VLAN puo' interrompere il collegamento")
+    acc = [a for a in _accessi_noti() if a["ip"] == ip]
+    if not acc:
+        raise HTTPException(409, "nessun accesso salvato per questo apparato")
+    if _porte_file("scoperta_richiesta.json").exists() or (_json_o_none(_porte_file("scoperta_stato.json")) or {}).get("in_corso"):
+        raise HTTPException(409, "la sonda e' occupata, riprova fra poco")
+    id_ = secrets.token_hex(4)
+    _porte_file("scoperta_azione.json").unlink(missing_ok=True)
+    _porte_file("scoperta_richiesta.json").write_text(json.dumps({"azione": {"id": id_, "tipo": "vlan_porta", "ip": ip, "porta": porta, "pvid": pvid, "tagged": tagged}, "accessi_noti": acc}))
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="VLAN di una porta", oggetto=f"{ip} porta {porta}", dettagli={"senza_tag": pvid, "con_tag": tagged}, esito="richiesta")
+    return {"ok": True, "id": id_}
+
+
+@app.get("/api/vlan-porte/esito")
+async def api_vlan_porte_esito(request: Request):
+    utente(request)
+    return _json_o_none(_porte_file("scoperta_azione.json")) or {}
+
+
 @app.post("/api/scoperta/avvia")
 async def api_scoperta_avvia(request: Request):
     u = scrittura(request)

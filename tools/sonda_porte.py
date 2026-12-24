@@ -87,23 +87,23 @@ class Nsdp:
         self.iface = _iface()
         self.mac = bytes.fromhex(Path(f"/sys/class/net/{self.iface}/address").read_text().strip().replace(":", ""))
 
-    def _chiedi(self, mac_switch: bytes, tlvs: list, attesa: float = 3, tutti: bool = False):
+    def _chiedi(self, mac_switch: bytes, tlvs: list, attesa: float = 3, tutti: bool = False, op: int = 1, dest: str = "255.255.255.255"):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, self.iface.encode())
         s.bind(("", 63321)); s.settimeout(0.5)
         seq = random.randint(1, 0xfffe)
-        pkt = (bytes([1, 1, 0, 0]) + b"\0" * 4 + self.mac + mac_switch + b"\0\0" + struct.pack(">H", seq) + b"NSDP" + b"\0" * 4
-               + b"".join(struct.pack(">HH", t, 0) for t in tlvs) + b"\xff\xff\x00\x00")
-        s.sendto(pkt, ("255.255.255.255", 63322))
+        pkt = (bytes([1, op, 0, 0]) + b"\0" * 4 + self.mac + mac_switch + b"\0\0" + struct.pack(">H", seq) + b"NSDP" + b"\0" * 4
+               + b"".join(struct.pack(">HH", t, len(v)) + v for t, v in ((x if isinstance(x, tuple) else (x, b"")) for x in tlvs)) + b"\xff\xff\x00\x00")
+        s.sendto(pkt, (dest, 63322))
         fine, ris = time.time() + attesa, []
         while time.time() < fine:
             try:
                 d, _ = s.recvfrom(4096)
             except socket.timeout:
                 continue
-            if d[1] != 2 or d[8:14] != self.mac or struct.unpack(">H", d[22:24])[0] != seq:
+            if d[1] != op + 1 or d[8:14] != self.mac or struct.unpack(">H", d[22:24])[0] != seq:
                 continue
             tl, p = {}, 32
             while p + 4 <= len(d):
@@ -111,6 +111,7 @@ class Nsdp:
                 if t == 0xffff:
                     break
                 tl.setdefault(t, []).append(v)
+            tl["esito"] = [d[2:4]]   # 0 = comando riuscito
             ris.append(tl)
             if not tutti:
                 break

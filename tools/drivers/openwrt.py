@@ -7,12 +7,12 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from drivers import ErroreDriver   # noqa: E402
+from drivers import ErroreDriver, piano_porta   # noqa: E402
 
 MANIFEST = {"nome": "openwrt", "descrizione": "Router e access point OpenWrt (ubus)", "riconosci": r"openwrt|luci", "credenziali": ["utente", "password"]}
 
 
-def leggi(ip: str, cred: dict) -> dict:
+def _ubus_di(ip: str):
     def ubus(sessione: str, ogg: str, metodo: str, args: dict | None = None):
         corpo = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "call", "params": [sessione, ogg, metodo, args or {}]}).encode()
         r, errore = None, None
@@ -30,16 +30,94 @@ def leggi(ip: str, cred: dict) -> dict:
             raise ErroreDriver("utente o password rifiutati" if res[0] == 6 and ogg == "session" else f"ubus {ogg}.{metodo}: codice {res[0]}")
         return res[1] if len(res) > 1 else {}
 
-    sid = ubus("0" * 32, "session", "login", {"username": cred["utente"], "password": cred["password"]})["ubus_rpc_session"]
+    return ubus
+
+
+def _entra(ubus, cred: dict) -> str:
+    return ubus("0" * 32, "session", "login", {"username": cred["utente"], "password": cred["password"]})["ubus_rpc_session"]
+
+
+def _modello_vlan(rete: dict, dev: dict) -> dict:
+    """Porte numerate come nel ponte br-lan e VLAN per porta dalle sezioni bridge-vlan. Senza sezioni il ponte non filtra: tutto sulla VLAN 1 senza tag."""
+    br = next((v for v in rete.values() if v.get(".type") == "device" and v.get("type") == "bridge" and v.get("name") == "br-lan"), None)
+    sottodisp = sorted(v.get("name", "") for v in rete.values() if v.get(".type") == "device" and "." in (v.get("name") or ""))
+    sottodisp += sorted(p for v in rete.values() if v.get(".type") == "device" for p in v.get("ports") or [] if re.search(r"\.\d+$", p))
+    nomi = [p for p in (br or {}).get("ports") or [] if p in dev] or sorted(k for k, v in dev.items() if v.get("devtype") in ("ethernet", "dsa") and "." not in k and not k.startswith(("br-", "wlan", "phy")))
+    vlan, pvid = {}, {}
+    for v in (x for x in rete.values() if x.get(".type") == "bridge-vlan" and x.get("device") == "br-lan"):
+        for p in v.get("ports") or []:
+            nome, _, flag = p.partition(":")
+            if nome in nomi:
+                m = vlan.setdefault(int(v["vlan"]), {"porte": set(), "tagged": set()})
+                m["porte"].add(nomi.index(nome) + 1)
+                if "t" in flag:
+                    m["tagged"].add(nomi.index(nome) + 1)
+                if "*" in flag:
+                    pvid[nomi.index(nome) + 1] = int(v["vlan"])
+    filtra = bool(vlan)
+    if not filtra:
+        vlan, pvid = {1: {"porte": set(range(1, len(nomi) + 1)), "tagged": set()}}, {i: 1 for i in range(1, len(nomi) + 1)}
+    motivo = "" if br and not sottodisp else ("manca il ponte br-lan" if not br else "ci sono VLAN fatte con sottointerfacce (" + ", ".join(sottodisp[:3]) + "): vanno cambiate a mano")
+    return {"nomi": nomi, "vlan": vlan, "pvid": pvid, "filtra": filtra, "motivo": motivo, "br": br}
+
+
+def leggi(ip: str, cred: dict) -> dict:
+    ubus = _ubus_di(ip)
+    sid = _entra(ubus, cred)
     board = ubus(sid, "system", "board")
     dev = ubus(sid, "network.device", "status")
     rete = (ubus(sid, "uci", "get", {"config": "network"}).get("values")) or {}
-    fisiche = sorted(k for k, v in dev.items() if v.get("devtype") in ("ethernet", "dsa") and "." not in k and not k.startswith(("br-", "wlan", "phy")))
-    porte = [{"n": i + 1, "nome": k, "su": bool(dev[k].get("carrier")), "velocita": str(dev[k].get("speed") or "")} for i, k in enumerate(fisiche)]
-    vlan = {}
-    for v in rete.values():   # eth0.10 / lan1.20 come porte di un ponte, o come dispositivo di un'interfaccia
+    m = _modello_vlan(rete, dev)
+    porte = [{"n": i + 1, "nome": k, "su": bool(dev[k].get("carrier")), "velocita": str(dev[k].get("speed") or ""), "pvid": m["pvid"].get(i + 1, 1)} for i, k in enumerate(m["nomi"])]
+    vlan = {v: {"id": v, "nome": "", "porte": sorted(x["porte"]), "tagged": sorted(x["tagged"])} for v, x in m["vlan"].items()}
+    for v in rete.values():   # VLAN fatte con sottointerfacce (eth0.10, lan1.20): si vedono ma non si cambiano da qui
         for d in [*(v.get("ports") or []), v.get("device") or ""]:
-            if (m := re.fullmatch(r"([a-z]+\d*)\.(\d{1,4})", d)):
-                vlan.setdefault(int(m.group(2)), {"id": int(m.group(2)), "nome": v.get(".name") or ""})
-    return {"info": {"modello": (board.get("model") or ""), "firmware": (board.get("release") or {}).get("description", ""), "nome": board.get("hostname", "")},
-            "porte": porte, "vlan": sorted(vlan.values(), key=lambda x: x["id"])}
+            if (mm := re.fullmatch(r"([a-z]+\d*)\.(\d{1,4})", d)):
+                vlan.setdefault(int(mm.group(2)), {"id": int(mm.group(2)), "nome": v.get(".name") or ""})
+    return {"info": {"modello": (board.get("model") or ""), "firmware": (board.get("release") or {}).get("description", ""), "nome": board.get("hostname", ""),
+                     **({"nota_vlan": m["motivo"]} if m["motivo"] else {})},
+            "porte": porte, "vlan": sorted(vlan.values(), key=lambda x: x["id"]), "vlan_per_porta": True, "scrive_vlan": not m["motivo"]}
+
+
+def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> dict:
+    """Riscrive le sezioni bridge-vlan di br-lan. L'AP annulla da solo la modifica dopo 30 secondi se non gli si conferma (ubus uci apply con rollback)."""
+    ubus = _ubus_di(ip)
+    sid = _entra(ubus, cred)
+    dev = ubus(sid, "network.device", "status")
+    rete = (ubus(sid, "uci", "get", {"config": "network"}).get("values")) or {}
+    m = _modello_vlan(rete, dev)
+    if m["motivo"]:
+        raise ErroreDriver(m["motivo"])
+    if not 1 <= porta <= len(m["nomi"]):
+        raise ErroreDriver(f"questo apparato ha le porte da 1 a {len(m['nomi'])}")
+    cambiate, nuovi = piano_porta(m["vlan"], m["pvid"], porta, pvid, tagged)
+    stato = {**{v: dict(x) for v, x in m["vlan"].items()}, **cambiate}
+    pv = {**m["pvid"], **nuovi}
+    sezioni = []
+    for vid in sorted(stato):
+        porte = [f"{m['nomi'][p - 1]}:" + ("t" if p in stato[vid]["tagged"] else "u*" if pv.get(p) == vid else "u") for p in sorted(stato[vid]["porte"])]
+        if porte:
+            sezioni.append({"device": "br-lan", "vlan": str(vid), "ports": porte})
+    prima = {"vlan": {v: {"porte": sorted(x["porte"]), "tagged": sorted(x["tagged"])} for v, x in m["vlan"].items()}, "pvid": m["pvid"], "filtrava": m["filtra"]}
+    for nome, v in rete.items():
+        if v.get(".type") == "bridge-vlan" and v.get("device") == "br-lan":
+            ubus(sid, "uci", "delete", {"config": "network", "section": nome})
+    for sez in sezioni:
+        ubus(sid, "uci", "add", {"config": "network", "type": "bridge-vlan", "values": sez})
+    ubus(sid, "uci", "apply", {"rollback": True, "timeout": 30})
+    import time
+    ok = False
+    for _ in range(8):   # l'AP puo' sparire per qualche secondo mentre applica
+        time.sleep(3)
+        try:
+            sid2 = _entra(ubus, cred)
+            letto = (ubus(sid2, "uci", "get", {"config": "network"}).get("values")) or {}
+            ok = _modello_vlan(letto, dev)["pvid"].get(porta) == pvid
+            if ok:
+                ubus(sid2, "uci", "confirm")
+            break
+        except ErroreDriver:
+            continue
+    if not ok:
+        raise ErroreDriver("l'AP non e' piu' raggiungibile o non ha accettato: tornera' da solo alla configurazione di prima entro 30 secondi")
+    return {"prima": prima}

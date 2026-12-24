@@ -629,12 +629,41 @@ def stato(**k) -> None:
     scrivi("scoperta_stato.json", {"in_corso": True, **k})
 
 
+def azione(ric: dict) -> None:
+    """Un'azione su un apparato (per ora: VLAN di una porta). L'esito va in scoperta_azione.json; le password arrivano solo nella richiesta."""
+    a = ric["azione"]
+    esito = {"id": a.get("id", ""), "ip": a.get("ip", ""), "ok": False, "errore": "azione sconosciuta"}
+    try:
+        if a.get("tipo") == "vlan_porta":
+            acc = next((c for c in ric.get("accessi_noti", []) if c["ip"] == a["ip"] and c["tipo"] == "web"), None)
+            m = next((d for d in drivers.carica() if d.MANIFEST["nome"] == (acc or {}).get("driver")), None) if acc else None
+            if m is None:
+                esito["errore"] = "nessun accesso salvato per questo apparato: inseriscilo nella sua scheda"
+            elif not hasattr(m, "imposta_porta"):
+                esito["errore"] = "questo tipo di apparato non si imposta da qui"
+            else:
+                r = m.imposta_porta(a["ip"], acc, int(a["porta"]), int(a["pvid"]), [int(x) for x in a.get("tagged", [])])
+                dopo = drivers.esegui(m, a["ip"], acc)   # rilegge: la scheda mostra lo stato vero
+                ris = leggi_json("scoperta.json", {})
+                if dopo["ok"]:
+                    ris.setdefault("host", {}).setdefault(a["ip"], {})["driver"] = {"nome": dopo["driver"], "dati": dopo["dati"]}
+                    scrivi("scoperta.json", ris)
+                esito = {"id": a.get("id", ""), "ip": a["ip"], "ok": True, "prima": r.get("prima")}
+    except drivers.ErroreDriver as e:
+        esito["errore"] = str(e)[:200]
+    except Exception as e:   # noqa: BLE001
+        esito["errore"] = f"{type(e).__name__}: {e}"[:200]
+    scrivi("scoperta_azione.json", {**esito, "quando": time.strftime("%Y-%m-%dT%H:%M:%S")})
+
+
 def main() -> None:
     ric_p = DATA / "scoperta_richiesta.json"
     if not ric_p.exists():
         return
     ric = json.loads(ric_p.read_text())
     ric_p.unlink()
+    if ric.get("azione"):
+        return azione(ric)
     t0, limite = time.time(), time.time() + 60 * int(ric.get("max_minuti", 180))
     ris = leggi_json("scoperta.json", {})
     host: dict = ris.get("host", {})

@@ -230,3 +230,5 @@ input[type=checkbox]:disabled { filter: grayscale(1); opacity: .4; cursor: not-a
 .legenda .nuvola-leg { fill: hsl(145 70% 50% / .12); stroke: hsl(145 55% 45%); stroke-width: 1.4; }
 .legenda .lt { font-weight: 600; margin-right: 4px; }
 .legenda li > span { display: block; }
+
+.tab-vlan { width: 100%; font-size: .9rem; } .tab-vlan td, .tab-vlan th { padding: 3px 6px; text-align: left; } .tab-vlan input { width: 6em; padding: 3px 6px; } .tab-vlan .v-tag { width: 9em; }
