@@ -112,7 +112,7 @@ about 3 minutes and sends a few MB of test traffic to each device.
 
 `tools/nodo.py` runs as a service on a Proxmox node, only reads, and keeps owlnest up to date on its own: which node hosts
 which guest, and which MAC address sits behind each physical NIC (the bridge of a node is a switch). With it no cable of
-that node has to be declared by hand. It needs `nodo.py`, `inventario.py`, `ascolta_annunci.py` and `cerca_nomi.py` in the same folder.
+that node has to be declared by hand. It needs `nodo.py`, `inventario.py`, `ascolta_annunci.py`, `cerca_nomi.py` and `scoperta.py` in the same folder.
 
 ```bash
 nodo.py --file /var/lib/owlnest-nodo.json --invia root@192.0.2.10:/opt/owlnest/data/nodo-NAME.json

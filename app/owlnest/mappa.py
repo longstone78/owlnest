@@ -438,12 +438,13 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
                 rete_v = next((r for t, r in reti_vlan if t == v_porta), None)
                 chi = [y for y in disp if rete_v and y.get("ip") and ipaddress.ip_address(y["ip"]) in rete_v and not y.get("wifi") and not y.get("mac_privato")
                        and y["mac"].lower() not in mac_ospiti and y["mac"].lower() not in mac_host and y["mac"].lower() != mac_lan and y["ip"] not in ip_ap
-                       and not any(a["a"] == f"d:{y['mac']}" for a in archi)]
+                       and not any(a["a"] == f"d:{y['mac']}" and a["da"] != nid_casa for a in archi)]   # "dietro la scheda dell'host" e' vago: vale meno della porta
                 if len(chi) == 1 and sum(z.get("pvid") == v_porta and z["su"] and z["n"] not in usate for z in porte_drv) == 1:
                     y = chi[0]
                     nid = f"d:{y['mac']}"
                     if nid not in nodi:
                         nascosti -= 1
+                    archi[:] = [a for a in archi if a["a"] != nid]
                     nodi[nid] = {"id": nid, "tipo": "lan", "nome": y["nome"], "ip": y["ip"], "mac": y["mac"], "online": bool(y["online"]), "produttore": y.get("produttore") or "",
                                  "mac_privato": False, "icona": ICONA_RUOLO.get(rc_di(y["mac"]).get("ruolo")) or tipo_dispositivo(y["nome"], y.get("produttore") or "", False),
                                  "os": rc_di(y["mac"]).get("os") or "", "ruolo": rc_di(y["mac"]).get("ruolo") or "", "fonti": y.get("fonti") or [], "rete": y.get("rete") or "",

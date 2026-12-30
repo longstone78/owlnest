@@ -114,7 +114,7 @@ Dura circa 3 minuti e manda a ogni dispositivo pochi MB di traffico di prova.
 
 `tools/nodo.py` gira come servizio su un nodo Proxmox, legge soltanto e tiene aggiornato owlnest da solo: quale nodo ospita
 quale macchina e quale MAC sta dietro ogni scheda fisica (il ponte di un nodo è uno switch). Così i cavi di quel nodo non
-si dichiarano a mano. Servono `nodo.py`, `inventario.py`, `ascolta_annunci.py` e `cerca_nomi.py` nella stessa cartella.
+si dichiarano a mano. Servono `nodo.py`, `inventario.py`, `ascolta_annunci.py`, `cerca_nomi.py` e `scoperta.py` nella stessa cartella.
 
 ```bash
 nodo.py --file /var/lib/owlnest-nodo.json --invia root@192.0.2.10:/opt/owlnest/data/nodo-NOME.json

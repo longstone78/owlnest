@@ -232,6 +232,10 @@ def test_router_con_un_indirizzo_per_vlan_e_apparato_in_vlan():
     assert padre(r, "sw:t") == {"da": "ap:AP1", "a": "sw:t", "porta": "porta lan2 ↔ porta 1", "certo": False}
     assert padre(r, "d:aa:o") == {"da": "sw:t", "a": "d:aa:o", "porta": "porta 4", "certo": False, "vlan": 10}   # unico apparato vero di quella VLAN
     assert r["non_collocati"] == []
+    inv["host"][0]["fdb"] = {"b": {"aa:o": "n0", "aa:p": "n0", "aa:t": "n0"}}   # l'host lo vede dietro la sua scheda: vale lo stesso la porta dello switch
+    r = fai([{**x, "online": True} for x in disp])
+    assert [(a["da"], a["porta"]) for a in r["archi"] if a["a"] == "d:aa:o"] == [("sw:t", "porta 4")]
+    del inv["host"][0]["fdb"]
     r = fai([*disp, d("aa:q", "10.99.10.112", online=False)])   # due candidati: non si sceglie
     assert padre(r, "x:t:4")["da"] == "sw:t" and not any(n["id"] == "d:aa:o" for n in r["nodi"])
 
