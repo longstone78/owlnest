@@ -212,16 +212,26 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
     zy = None
     if env.get("SWITCH_ZYXEL_URL") and env.get("SWITCH_ZYXEL_PASSWORD"):
         zy = Zyxel(env["SWITCH_ZYXEL_URL"], env["SWITCH_ZYXEL_PASSWORD"])
-        zy.accedi()
-        sorgenti["zyxel"] = (zy.contatori, PING, "pacchetti")
-        ip_sw["zyxel"] = urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or ""
+        try:
+            zy.accedi()
+            sorgenti["zyxel"] = (zy.contatori, PING, "pacchetti")
+            ip_sw["zyxel"] = urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or ""
+        except OSError as e:   # spento o tolto: la mappa si fa con gli altri. Una password rifiutata invece ferma la ricerca e si vede nel pannello
+            print(f"zyxel non raggiungibile, lo salto: {e}", file=sys.stderr)
+            zy = None
     try:
         ns = Nsdp()
         for nome, (mac, ip) in ns.trova().items():
             sorgenti[nome] = ((lambda m=mac: ns.contatori(m)), PING * DIM, "byte")
             ip_sw[nome] = ip
         def foto():
-            return {n: f() for n, (f, _, _) in sorgenti.items()}
+            out = {}
+            for n, (f, _, _) in sorgenti.items():
+                try:
+                    out[n] = f()
+                except OSError:   # staccato durante la ricerca: vale come uno switch che non risponde
+                    out[n] = {}
+            return out
         t0 = time.time(); a = foto(); time.sleep(4); b = foto(); riposo = time.time() - t0
         fondo = {n: {p: tuple(max(0, y - x) / riposo for x, y in zip(a[n].get(p, v), v)) for p, v in b[n].items()} for n in b}   # unita' al secondo
         risultati, misure, grezzi, remoti = {}, {}, {}, set()
