@@ -37,6 +37,7 @@
   window.t = (s) => traduci(s) ?? s;
 
   function nodoTesto(nd) {
+    if (nd.parentElement?.closest('[translate="no"]')) return;  // nomi e password non si traducono
     const v = nd.nodeValue, tr = traduci(v);
     if (tr !== null && tr !== norm(v)) nd.nodeValue = v.match(/^\s*/)[0] + tr + v.match(/\s*$/)[0];
   }

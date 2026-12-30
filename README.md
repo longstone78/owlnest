@@ -35,6 +35,7 @@ English · [Italiano](README.it.md)
 | VPN | add a phone or laptop to WireGuard with a QR code (private key never stored) | OPNsense WireGuard |
 | Updates and backups | OPNsense minor updates; AP firmware rebuilt with the same packages (`owut`); config.xml backup | OPNsense, owut |
 | Certificates | one local CA for the house; expiry monitoring; OPNsense Trust | Caddy CA, OPNsense Trust |
+| Device passwords | the device logins owlnest knows and the ones you write down, shown only after a fresh authenticator code | `.env`, `data/` |
 | Safety | 2FA login, fresh code for sensitive actions, change log, config revision + automatic rollback | — |
 
 Interface in English and Italian.

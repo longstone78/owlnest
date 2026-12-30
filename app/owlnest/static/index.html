@@ -38,6 +38,7 @@
     <a href="#profili" data-p="profili">Profili di accesso</a>
     <a href="#porte" data-p="porte">Porte aperte</a>
     <a href="#vpn" data-p="vpn">VPN</a>
+    <a href="#password" data-p="password">Password</a>
     <a href="#sistema" data-p="sistema">Aggiornamenti e backup</a>
     <a href="#certificati" data-p="certificati">Certificati</a>
     <a href="#eventi" data-p="eventi">Eventi</a>
@@ -219,6 +220,29 @@
         <li><svg width="44" height="26"><path d="M6,4 a6,6 0 0 1 12,0 a6,6 0 0 1 12,0 a6,6 0 0 1 8,6 a6,6 0 0 1 0,10 h-34 a6,6 0 0 1 0,-10 a6,6 0 0 1 2,-6Z" class="nuvola-leg"/></svg><span><span class="lt">Nuvola</span> <span>I dispositivi collegati in Wi‑Fi alla stessa rete (SSID) di un access point.</span></span></li>
       </ul>
       <p class="muted" id="mappa-nota"></p>
+    </section>
+
+    <section id="p-password" class="pagina" hidden>
+      <h2>Password degli apparati</h2>
+      <p class="muted">Le password che owlnest conosce e quelle che scrivi tu per non doverle ricordare. Si vedono solo con il codice dell'app di autenticazione e si nascondono da sole dopo 3 minuti.</p>
+      <div class="card stretta" id="pwd-chiuse"><form id="f-pwd-apri" autocomplete="off">
+        <label>Codice dell'app di autenticazione<input name="codice" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+        <button class="btn" type="submit">Mostra le password</button></form></div>
+      <div id="pwd-aperte" hidden>
+        <table class="tab"><thead><tr><th>Apparato</th><th>Utente</th><th>Password</th><th></th></tr></thead><tbody id="pwd-righe"></tbody></table>
+        <p><button class="btn grigio" type="button" id="pwd-nascondi">Nascondi le password</button></p>
+      </div>
+      <p class="msg" id="m-pwd" role="status"></p>
+      <div class="card stretta"><h4 id="pwd-titolo">Aggiungi una password</h4>
+        <form id="f-pwd" autocomplete="off"><input type="hidden" name="id">
+          <label>Apparato<input name="nome" required maxlength="63" placeholder="es. switch del salotto"></label>
+          <label>Indirizzo (facoltativo)<input name="indirizzo" class="mono" maxlength="100"></label>
+          <label>Utente (facoltativo)<input name="utente" autocomplete="off" maxlength="64"></label>
+          <label>Password<input name="password" type="password" autocomplete="new-password" maxlength="256" required></label>
+          <label>Nota (facoltativa)<input name="nota" maxlength="200"></label>
+          <p class="muted nota">owlnest la conserva e basta: non la usa per entrare e non cambia quella dell'apparato.</p>
+          <button class="btn" type="submit">Salva</button>
+          <button class="btn grigio" type="button" id="pwd-annulla" hidden>Annulla</button></form></div>
     </section>
 
     <section id="p-porte" class="pagina" hidden>

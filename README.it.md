@@ -31,6 +31,7 @@ Non sostituisce né modifica nessuno di questi sistemi: utilizza solo le loro AP
 | VPN | aggiungi un telefono o laptop a WireGuard con codice QR (la chiave privata non viene mai salvata) | OPNsense WireGuard |
 | Aggiornamenti e backup | aggiornamenti minori di OPNsense; firmware AP ricostruiti con gli stessi pacchetti (`owut`); backup config.xml | OPNsense, owut |
 | Certificati | una CA locale per la casa; monitoraggio scadenza; OPNsense Trust | Caddy CA, OPNsense Trust |
+| Password degli apparati | gli accessi che owlnest conosce e quelli che scrivi tu, visibili solo con un codice nuovo dell'app di autenticazione | `.env`, `data/` |
 | Sicurezza | login 2FA, codice per azioni sensibili, registro modifiche, revisione config + rollback automatico | — |
 
 Interfaccia in inglese e italiano.

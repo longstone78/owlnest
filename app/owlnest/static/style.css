@@ -100,6 +100,8 @@ main { padding: 24px; min-width: 0; }
   .tabs { overflow-x: auto; max-width: 100%; }
 }
 .nota { margin: 0; font-size: .82rem; }
+@media (max-width: 760px) { #pwd-aperte th, #pwd-aperte td { padding: 8px 6px; } #pwd-aperte .celle-btn { flex-direction: column; align-items: flex-end; } }
+.pwd-testo { overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
 .nota-stato { margin: 0 0 10px; }
 /* fase 2b */
 .stretta { max-width: 520px; margin-top: 18px; }

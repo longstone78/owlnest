@@ -34,6 +34,7 @@ from . import config
 from .mappa import costruisci as costruisci_mappa, ssid_vlan_da_uci
 from . import firmware as fw
 from . import permesso_vlan
+from . import promemoria
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .dhcp import DHCP
@@ -1079,6 +1080,80 @@ def conferma_codice(request: Request, dati: dict) -> None:
 
 
 # --- porte aperte -------------------------------------------------------------
+def _nomi_per_ip() -> dict[str, str]:
+    """{ip: nome mostrato} con le stesse regole delle altre pagine."""
+    disp = dispositivi_correnti()
+    scelti = _nomi_scelti()
+    out = {x["ip"]: x["nome"] for x in sorted(disp, key=lambda x: x["online"]) if x.get("ip")}   # a pari indirizzo vale chi e' acceso
+    return {**out, **{k: nomi_unici._nome(a, {}, *scelti) for k, a in _apparati(disp).items() if re.fullmatch(r"[0-9.]+", k)}}
+
+
+def _password_note() -> list[dict]:
+    """Le password che owlnest usa per entrare negli apparati. "uso" dice a che serve quella di un utente creato apposta per owlnest."""
+    nomi, out = _nomi_per_ip(), []
+    for v in _accessi_noti():
+        auto, driver = v["id"].startswith("auto:"), v.get("driver", "")
+        uso = "api" if driver == "opnsense" else "servizio" if auto and driver == "openwrt" else ""
+        out.append({"nome": nomi.get(v["ip"], ""), "indirizzo": v["ip"], "driver": driver, "utente": v.get("utente", ""), "password": v.get("password", ""), "uso": uso})
+    for c in _json_o_none(_porte_file("credenziali.json")) or []:
+        out.append({"nome": "" if c["ip"] == "*" else nomi.get(c["ip"], ""), "indirizzo": c["ip"], "driver": "", "utente": c.get("utente", ""),
+                    "password": c.get("password") or c.get("community", ""), "uso": c["tipo"]})
+    if os.environ.get("ADGUARD_PASSWORD"):
+        out.append({"nome": "AdGuard Home", "indirizzo": urlsplit(os.environ.get("ADGUARD_URL", "")).netloc, "driver": "",
+                    "utente": os.environ.get("ADGUARD_USER", ""), "password": os.environ["ADGUARD_PASSWORD"], "uso": ""})
+    return out
+
+
+@app.post("/api/password/mostra")
+async def api_password_mostra(request: Request, response: Response):
+    """Tutte le password degli apparati, con un codice 2FA nuovo. Nel registro va solo che sono state mostrate."""
+    u = scrittura(request)
+    conferma_codice(request, await request.json())
+    try:
+        mie = promemoria.leggi(_porte_file("password.json"))
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    note = _password_note()
+    coperti = {v["indirizzo"] for v in mie}
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password degli apparati mostrate", oggetto="", dettagli={}, esito="ok")
+    response.headers["Cache-Control"] = "no-store"
+    return {"mie": mie, "note": [v for v in note if v["password"] or v["indirizzo"] not in coperti]}
+
+
+@app.post("/api/password")
+async def api_password_salva(request: Request):
+    """Aggiunge o cambia una password scritta dall'utente. Non la manda all'apparato."""
+    u = scrittura(request)
+    dati = await request.json()
+    vid = str(dati.get("id") or "")
+    try:
+        voce = promemoria.pulisci(dati)
+        nuovo = promemoria.salva(_porte_file("password.json"), voce, vid)
+    except KeyError as e:
+        raise HTTPException(404, "questa password non c'è più") from e
+    except json.JSONDecodeError as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except OSError as e:
+        raise HTTPException(500, "non riesco a scrivere il file delle password") from e
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password di un apparato salvata", oggetto=voce["nome"], dettagli={"utente": voce["utente"]}, esito="ok")
+    return {"ok": True, "id": nuovo}
+
+
+@app.post("/api/password/{vid}/elimina")
+async def api_password_elimina(vid: str, request: Request):
+    u = scrittura(request)
+    try:
+        nome = promemoria.elimina(_porte_file("password.json"), vid)
+    except KeyError as e:
+        raise HTTPException(404, "questa password non c'è più") from e
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password di un apparato eliminata", oggetto=nome, dettagli={}, esito="ok")
+    return {"ok": True}
+
+
 @app.get("/api/inoltri")
 async def api_inoltri(request: Request):
     utente(request)
