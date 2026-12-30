@@ -14,12 +14,19 @@ Non sostituisce né modifica nessuno di questi sistemi: utilizza solo le loro AP
 
 | Area | Cosa puoi fare | Tramite |
 |---|---|---|
-| Panoramica | Internet, dispositivi, access point e stato del router a colpo d'occhio | OPNsense, ubus |
-| Rete domestica | ogni dispositivo (DHCP, ARP, client Wi‑Fi) con nome, IP, AP, segnale; rinomina; IP fisso; blocca Internet | OPNsense Dnsmasq + firewall alias |
-| Programmazioni e protezione | fasce orarie senza Internet per dispositivo; filtro genitori AdGuard e servizi bloccati (TikTok, giochi…) | firewall alias, AdGuard Home |
-| Wi‑Fi | una rete principale su ogni AP (802.11r/k/v), codice QR, rete guest isolata dalla LAN | OpenWISP templates |
-| Access point | client in tempo reale, sposta un client su altro AP/banda (802.11v), disconnetti, scansione canali, riavvio, aggiungi nuovo AP con un comando | ubus (rpcd) |
+| Panoramica | Internet, dispositivi, access point e stato del router a colpo d'occhio; traffico WAN su 24 ore, 7 e 30 giorni | OPNsense (RRD), ubus |
+| Rete domestica | ogni dispositivo (DHCP, ARP, client Wi‑Fi) con nome, IP, AP, segnale; nomi liberi (il nome DNS resta, o viene ricavato per uno nuovo); IP fisso; blocca Internet | OPNsense Dnsmasq + firewall alias |
+| Mappa della rete | come sono collegati dispositivi, switch, access point e macchine virtuali, con porte degli switch e VLAN; ciò che non è stato misurato finisce tra i *Non collocati* invece di essere indovinato. Le porte degli switch richiedono la [sonda](docs/network-map.it.md) | OPNsense, ubus, sonda |
+| Scoperta della rete | trova ogni dispositivo (ARP, nmap, mDNS, SSDP, LLDP/CDP, SNMP, traceroute), riconosce sistema e servizi, elenca gli apparati di rete che non è riuscita a leggere e chiede un accesso. **Tabelle MAC via SNMP e accessi SSH non provati su apparati veri** | sonda |
+| Switch e altri apparati | porte, velocità e VLAN di Zyxel XGS, Netgear Plus, OpenWrt e OPNsense; cambia le VLAN di una porta (non su OPNsense). **La modifica è provata solo su Netgear** | [driver degli apparati](docs/network-map.it.md#4-driver-degli-apparati) |
+| Programmazioni e protezione | fasce orarie senza Internet; filtro genitori AdGuard e servizi bloccati (TikTok, giochi…); per dispositivo o come profili riutilizzabili | firewall alias, AdGuard Home |
+| Wi‑Fi | una rete principale su ogni AP (802.11r/k/v), codice QR, rete ospiti isolata dalla LAN; SSID nascosto, WPA2 / WPA2+WPA3 / WPA3, solo 2,4 o 5 GHz | OpenWISP templates |
+| Reti su VLAN | altre reti Wi‑Fi, ognuna sulla propria VLAN, assegnate AP per AP da una matrice. L'AP fa solo da ponte: crea la VLAN dalla pagina VLAN o sul router, e tagga le porte degli switch (i pacchetti con tag si vedono anche sulle altre porte di `br-lan`) | un template OpenWISP per rete |
+| VLAN e DHCP | crea su OPNsense una VLAN con il suo range DHCP e regole firewall che lasciano uscire solo su Internet, e la elimina; cambia il range DHCP della LAN e di quelle VLAN; IPv6 interno per rete (**da provare**) | OPNsense |
+| Access point | canale, larghezza e potenza per radio; client in tempo reale, sposta un client su altro AP/banda (802.11v), disconnetti, scansione canali, riavvio, aggiungi nuovo AP con un comando | ubus (rpcd) |
 | Presenza | ogni dispositivo noto compare in Home Assistant come `device_tracker` (home / not_home, con ritardo), per armare l'allarme quando nessun telefono è in casa. **Da provare** | MQTT discovery |
+| Eventi | collegamenti e scollegamenti Wi‑Fi, avvisi di OpenWISP | OpenWISP monitoring |
+| Diagnosi | controllo in sola lettura del funzionamento e della sicurezza della rete | tutte le sorgenti |
 | Port forwarding | apri/metti in pausa/chiudi porte, solo per dispositivi con IP fisso | OPNsense NAT |
 | VPN | aggiungi un telefono o laptop a WireGuard con codice QR (la chiave privata non viene mai salvata) | OPNsense WireGuard |
 | Aggiornamenti e backup | aggiornamenti minori di OPNsense; firmware AP ricostruiti con gli stessi pacchetti (`owut`); backup config.xml | OPNsense, owut |
@@ -36,6 +43,9 @@ browser ──HTTPS──> Caddy (local CA) ──> owlnest (FastAPI + SQLite)
                                           ├── AdGuard Home API       per-device protection (optional)
                                           ├── OpenWISP REST API      Wi‑Fi templates and device group (optional)
                                           └── ubus JSON-RPC per AP   live state and instant actions
+
+sonda sull'host Docker (facoltativa, systemd) <── file in data/ ──> owlnest
+  └── nmap, SNMP, SSH, pagine web degli switch e NSDP      porte degli switch, scoperta, driver
 ```
 
 Regola generale: le impostazioni persistenti risiedono nel sistema che le applica (configurazione OPNsense, template OpenWISP, AdGuard). owlnest memorizza solo ciò che nessuno di essi ha: nomi personalizzati, programmazioni e il proprio registro modifiche.
@@ -46,6 +56,7 @@ Regola generale: le impostazioni persistenti risiedono nel sistema che le applic
 - Access point OpenWrt 25.12 con `rpcd`/`uhttpd-mod-ubus` (default) e `wpad` completo ([docs/access-points.md](docs/access-points.md))
 - Opzionale: OpenWISP 1.3 ([docs/openwisp.md](docs/openwisp.md)), plugin AdGuard Home su OPNsense
 - Un host Linux con Docker Compose nella LAN (un container LXC o una piccola VM sono sufficienti: owlnest usa circa 100 MB di RAM)
+- Opzionale, per porte degli switch, scoperta e accessi agli apparati: systemd e root su quell'host ([docs/network-map.it.md](docs/network-map.it.md))
 
 ## Installazione
 
@@ -62,6 +73,7 @@ docker compose run --rm owlnest python -m owlnest.crea_admin   # password admin 
 3. Opzionale: OpenWISP ([docs/openwisp.md](docs/openwisp.md)).
 4. Avvia: `docker compose up -d`, poi esporta la CA locale: `docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt config/ca.pem` ([docs/certificates.md](docs/certificates.md)) e `docker compose restart owlnest`.
 5. Aggiungi `OWLNEST_DOMAIN` al tuo DNS (OPNsense: *Services → Dnsmasq → Hosts*), installa la CA sui tuoi dispositivi e apri `https://<OWLNEST_DOMAIN>`.
+6. Opzionale: installa la sonda per porte degli switch, scoperta della rete e accessi agli apparati, dalla cartella di owlnest: `sudo tools/installa_sonda.sh "$PWD"` ([docs/network-map.it.md](docs/network-map.it.md)).
 
 ## Sicurezza
 
@@ -75,13 +87,19 @@ python -m pytest -q
 ```
 
 - Backend: `app/owlnest` (FastAPI). Frontend: `app/owlnest/static` (JavaScript puro, senza build step).
+- Strumenti per l'host: `tools` (sonda, scoperta, driver degli apparati; solo libreria standard di Python). Girano fuori dal container.
 - Il codice e i testi sorgente dell'interfaccia sono in italiano (il progetto è nato in Italia). L'inglese deriva da `static/i18n/en.json`: dopo aver cambiato un testo, esegui `python3 tools/i18n_estrai.py` per elencare le chiavi mancanti; un test fallirà se ne manca una. Nuove lingue: aggiungi `static/i18n/<code>.json` e un pulsante in `index.html`.
 
 ## Stato
 
 Costruito e utilizzato su una rete domestica reale con un laboratorio di access point virtuali. Testato con OPNsense 26.7, OpenWrt 25.12, OpenWISP 1.3. Issue e pull request sono benvenute.
 
-**Da provare:** l'IPv6 interno (pagina DHCP) è stato verificato solo su una VLAN di test, mai su una LAN vera. Dopo lo spegnimento l'indirizzo del router resta su OPNsense, presumibilmente fino al riavvio.
+**Da provare:**
+
+- La presenza in Home Assistant via MQTT.
+- L'IPv6 interno (pagina DHCP) è stato verificato solo su una VLAN di test, mai su una LAN vera. Dopo lo spegnimento l'indirizzo del router resta su OPNsense, presumibilmente fino al riavvio.
+- La modifica delle VLAN di una porta: provata una volta su un Netgear GS105E, non confermata su Zyxel, mai eseguita su un access point OpenWrt vero.
+- La scoperta: tabelle MAC degli switch via SNMP e accessi SSH non sono mai stati provati su apparati veri, e nemmeno una rete grande. Elenco completo in [docs/network-map.it.md](docs/network-map.it.md#che-cosa-è-stato-provato).
 
 ## Licenza
 

@@ -19,6 +19,7 @@ owlnest talks to OPNsense (tested with 26.7) only through its REST API, with a d
 | Interfaces: Diagnostics: DNS Lookup, Diagnostics: Ping, Diagnostics: Traceroute | names, safety checks |
 | Firewall: Aliases, Firewall: Alias: Edit, Firewall: Rules [new] | blocking devices, schedules |
 | Diagnostics: Configuration History | revision before every change, backup download |
+| VLAN and Assign network ports (both under Interfaces) | VLAN page, VLANs on the map, `opnsense` device driver |
 | Firewall: NAT: Destination NAT | port forwards |
 | VPN: WireGuard: Configuration, VPN: WireGuard: Status | VPN devices |
 | System: Firmware | OPNsense updates |
