@@ -958,7 +958,7 @@ $("#f-backup").onsubmit = async (ev) => {
 };
 
 document.addEventListener("click", async (ev) => {
-  const e = ev.target.closest("[data-porta],[data-vpn]");
+  const e = ev.target.closest("button[data-porta],[data-vpn]");   // solo i pulsanti: anche le righe delle VLAN per porta hanno data-porta
   if (!e) return;
   const vpn = "vpn" in e.dataset, id = vpn ? e.dataset.vpn : e.dataset.porta, op = e.dataset.op;
   if (op === "elimina" && !confirm(vpn ? `Elimino ${e.dataset.nome} dalla VPN? Non potrà più collegarsi.` : "Chiudo questa porta?")) return;
