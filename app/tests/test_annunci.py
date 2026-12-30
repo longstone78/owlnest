@@ -96,6 +96,13 @@ def test_senza_nome_mai_il_mac_se_c_e_un_indirizzo():
     assert x["nome"] == "198.51.100.44" and nomi.senza_nome(x)
 
 
+def test_produttore_dal_nome_annunciato():
+    arp = [{"mac": MAC, "ip": "198.51.100.44", "intf_description": "LAN"}]
+    for n in ("", "Telefono"):   # senza nome in rete, o con un nome dato in rete che non dice il produttore
+        x, = unisci_dispositivi(leases=[], static_hosts=[{"hwaddr": MAC, "host": n}], arp=arp, discovery=[], wifi_clients=[], annunci={MAC: ("iPhone-di-prova", "mDNS")})
+        assert x["produttore"] == "Apple"
+
+
 def test_domanda_nella_vlan():
     f = aa.domanda(MB, 10, "_http._tcp.local")
     assert f[12:16] == b"\x81\x00\x00\x0a" and f[30:32] == b"\xa9\xfe" and aa.somma_ip(f[18:38]) == 0 and bpf(aa.filtro(), f)

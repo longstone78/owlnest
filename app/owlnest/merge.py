@@ -170,8 +170,9 @@ def unisci_dispositivi(
         if not x["nome"] and dns and dns != x["ip"]:
             x["nome"] = dns.removesuffix(".internal")
         x["mac_privato"] = mac_privato(x["mac"])
-        x["produttore"] = x["produttore"] or produttore(x["mac"], x["nome"])
         x["nome_annunciato"], x["nome_fonte"] = (annunci or {}).get(x["mac"]) or (x["nome_annunciato"], "DHCP" if x["nome_annunciato"] else "")
+        # con un MAC privato il produttore si capisce solo dal nome: quello dato in rete, altrimenti quello annunciato
+        x["produttore"] = x["produttore"] or produttore(x["mac"], x["nome"]) or produttore(x["mac"], x["nome_annunciato"])
         if not x["nome"]:   # il MAC solo se non c'e' proprio altro
             x["nome"] = x["nome_annunciato"] or x["produttore"] or x["ip"] or x["mac"]
         if isinstance(x["ultimo_contatto"], datetime):
