@@ -76,6 +76,10 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         rete = ipaddress.ip_interface(lan).network
         in_linea |= {n for n, v in switch.items() if v.get("ip") and ipaddress.ip_address(v["ip"]) not in rete}
     in_linea -= sonda_su
+    # La porta da cui esce la sonda sta in tutti i percorsi misurati. Chi risponde senza muovere nessuna porta sta dalla sua stessa parte.
+    percorsi = [{tuple(f) for f in r["porte"]} for r in risultati.values() if r.get("visto") and r.get("porte")]
+    comuni = set.intersection(*percorsi) if len(percorsi) >= 4 else set()
+    porta_sonda = next(iter(comuni)) if len(comuni) == 1 else None
     ip_switch = {v.get("ip"): n for n, v in switch.items() if v.get("ip")}
     ip_ap = {a.get("ip"): n for n, a in aps.items() if a.get("ip")}
 
@@ -189,7 +193,9 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             if sw in linea:   # uno switch in linea con Internet non ha dispositivi di casa: e' rumore di fondo
                 return None
             return f"sw:{sw}", f"porta {port}", True
-        if hosts:   # con gli host noti, "dal lato della sonda" non dice su quale cavo: niente linea
+        if hosts:   # con gli host noti: dietro la porta da cui esce la sonda (dedotto), altrimenti niente linea
+            if porta_sonda and porta_sonda[0] in switch and r and r.get("visto") and not r.get("porte"):
+                return f"sw:{porta_sonda[0]}", f"porta {porta_sonda[1]}", False
             return None
         if not porte:
             return "opn", "", True

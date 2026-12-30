@@ -144,3 +144,19 @@ def test_porte_su_dal_driver_e_tabella_mac():
     assert s["n_porte"] == 8 and s["su"] == [1, 3] and s["modello"] == "GS999" and s["velocita"] == {"1": "1 Gbps", "3": "1 Gbps"}
     assert {a["a"]: a["porta"] for a in r["archi"]}["d:aa:aa:aa:00:00:09"] == "porta 3"
     assert not any(n.get("ip") == "198.51.100.10" and n["tipo"] != "switch" for n in r["nodi"])   # lo switch non compare anche come dispositivo
+
+
+def test_ap_dal_lato_della_sonda_sta_dietro_la_sua_porta():
+    visti = {m: {"visto": True, "porte": [["s", 5], ["s", p]], "foglia": [["s", p]]} for m, p in (("a", 1), ("b", 2), ("c", 3), ("e", 4))}
+    porte = {"switch": {"s": {"ip": "198.51.100.10"}}, "origine": [["s", 5]],
+             "dispositivi": {**visti, "p": {"visto": True, "porte": [], "foglia": []}, "q": {"visto": False, "porte": []}}}
+    aps = {"AP9": {"ip": "198.51.100.21", "online": True}}
+    disp = [d("p", "198.51.100.21"), d("q", "198.51.100.22"), d("w", "198.51.100.40", wifi={"ap": "AP9", "ssid": "casa"})]
+    r = costruisci(disp, aps, porte, inventario=INV)
+    assert padre(r, "ap:AP9") == {"da": "sw:s", "a": "ap:AP9", "porta": "porta 5", "certo": False}
+    assert padre(r, "d:w")["da"] == "ap:AP9" and "ap:AP9" not in r["non_collocati"]
+    assert "d:q" in r["non_collocati"]                      # non ha risposto: nessuna deduzione
+    for v in porte["dispositivi"].values():                 # due porte sempre presenti: non si sa quale sia
+        if v["porte"]:
+            v["porte"].append(["s", 1])
+    assert "ap:AP9" in costruisci(disp, aps, porte, inventario=INV)["non_collocati"]

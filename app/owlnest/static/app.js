@@ -609,7 +609,8 @@ async function disegnaMappa() {
   };
   const radice = albero("internet");
   colloca(radice, 0, MARG);
-  const nc = (m.non_collocati || []).map((id) => nodi.get(id)).filter(Boolean);
+  const conFigli = (id, liv) => [{ n: nodi.get(id), liv }, ...(figli.get(id) || []).flatMap((c) => conFigli(c, liv + 1))];   // un AP senza posto porta con sé i suoi client
+  const nc = (m.non_collocati || []).filter((id) => nodi.has(id)).flatMap((id) => conFigli(id, 0));
   const hAlbero = Math.max(160, alt(radice) + MARG * 2), hNc = nc.length ? CAP + nc.length * IT + PAD + MARG : 0;
   const h = hAlbero + hNc;
   const w = MARG * 2 + maxProf * COLW + GW + 20;
@@ -652,10 +653,10 @@ async function disegnaMappa() {
     const y0 = hAlbero - MARG / 2;
     svg += `<rect class="riquadro" x="${MARG}" y="${y0}" width="${GW + 60}" height="${CAP + nc.length * IT + PAD}" rx="10" style="stroke-dasharray:4 4"/>`
       + `<text class="titolo" x="${MARG + 14}" y="${y0 + 19}">${esc(t("Non collocati"))} <tspan class="et">${esc(t("nessuna misura"))}</tspan></text>`;
-    nc.forEach((n, i) => {
-      const y = y0 + CAP + i * IT + 12, dev = n.tipo === "lan" || n.tipo === "wifi";
-      svg += `<g ${dev ? `data-mac="${esc(n.mac)}" ` + attrNodo(n) : ""}><title>${dev ? tip(n) : esc(n.nome)}</title><text class="ico" x="${MARG + 14}" y="${y + 4}">${ICONE_MAPPA[dev ? n.icona : n.tipo] || ICONE_MAPPA.altro}</text>`
-        + `<text x="${MARG + 34}" y="${y + 4}">${esc(corto(n.nome, 34))}</text></g>`;
+    nc.forEach(({ n, liv }, i) => {
+      const y = y0 + CAP + i * IT + 12, dx = MARG + liv * 18, dev = n.tipo === "lan" || n.tipo === "wifi";
+      svg += `<g ${dev ? `data-mac="${esc(n.mac)}" ` : ""}${attrNodo(n)}><title>${dev ? tip(n) : esc(n.nome)}</title><text class="ico" x="${dx + 14}" y="${y + 4}">${ICONE_MAPPA[dev ? n.icona : n.tipo] || ICONE_MAPPA.altro}</text>`
+        + `<text x="${dx + 34}" y="${y + 4}">${esc(corto(n.nome, 34 - liv * 3))}</text></g>`;
     });
   }
   const el = $("#mappa-svg");
