@@ -168,6 +168,18 @@ def mosse(a: dict, b: dict, fondo: dict, durata: float, atteso: float) -> tuple[
     return tuple({p for p, v in b.items() if p in a and v[k] - a[p][k] - fondo.get(p, (0, 0))[k] * durata > atteso * 0.6} for k in (0, 1))
 
 
+def dubbi(passaggi: dict, tab: dict) -> dict:
+    """{switch: {mac: porta}} per chi muove piu' porte (es. un router il cui traffico viene copiato a un'altra macchina): tolta la porta
+    della sonda ne resta una sola. Indizio, non misura: la mappa lo usa solo per il router."""
+    out: dict = {}
+    for mac, sw in passaggi.items():
+        for n, (entra, esce) in sw.items():
+            sonda = tab.get(n, {}).get("sonda")
+            if max(len(entra), len(esce)) > 1 and sonda in entra and len(esce - {sonda}) == 1:
+                out.setdefault(n, {})[mac] = next(iter(esce - {sonda}))
+    return out
+
+
 def tabelle(misure: dict, nomi: list) -> dict:
     """{switch: {"sonda": porta, "mac": {mac: porta}}}, come la tabella MAC di uno switch gestito.
 
@@ -210,7 +222,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
             return {n: f() for n, (f, _, _) in sorgenti.items()}
         t0 = time.time(); a = foto(); time.sleep(4); b = foto(); riposo = time.time() - t0
         fondo = {n: {p: tuple(max(0, y - x) / riposo for x, y in zip(a[n].get(p, v), v)) for p, v in b[n].items()} for n in b}   # unita' al secondo
-        risultati, misure = {}, {}
+        risultati, misure, grezzi = {}, {}, {}
         noti = {t["ip"] for t in bersagli}
         # gli switch stessi: servono a sapere da quale loro porta si arriva alla sonda
         tutti = bersagli + [{"mac": f"switch:{n}", "ip": ip} for n, ip in ip_sw.items() if ip and ip not in noti]
@@ -235,13 +247,15 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
                     break
             netti = {n: tuple(next(iter(x), None) for x in m) for n, m in passaggi.items() if max(map(len, m)) <= 1}
             if t["mac"].startswith("switch:") or locale:
-                misure[t["mac"]] = netti
+                misure[t["mac"]], grezzi[t["mac"]] = netti, passaggi
             if not t["mac"].startswith("switch:"):
                 risultati[t["mac"]] = {"visto": True, "porte": [[n, p] for n, m in passaggi.items() for p in sorted(m[0] | m[1])]}
             if t["mac"] == "internet":
                 risultati["internet"]["uscite"] = {n: m[1] for n, m in netti.items() if m[1] is not None}
                 misure["switch:internet"] = {n: m for n, m in netti.items() if m[0] is not None}
         tab = {n: {**v, "mac": {m: p for m, p in v["mac"].items() if ":" in m and not m.startswith("switch:")}} for n, v in tabelle(misure, list(sorgenti)).items()}
+        for n, v in dubbi(grezzi, tab).items():
+            tab[n]["dubbi"] = v
         return {"switch": {n: {"unita": u, "ip": ip_sw.get(n, "")} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati, "tabelle": tab}
     finally:
         if zy:
@@ -300,7 +314,7 @@ def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_co
             fondo = {k: max(0, f1[k] - f0.get(k, f1[k])) / riposo for k in f1}
             porte = {}
             for i, t in enumerate(bersagli):
-                if t["ip"] == a["ip"]:
+                if t["ip"] == a["ip"] or t.get("wifi"):   # verso un client Wi-Fi il nostro stesso ping attraversa l'AP e muoverebbe la porta sbagliata
                     continue
                 avanzamento(i, len(bersagli), t["ip"])
                 for quanti, pausa in ((PING_AP, 0.004), (PING_AP // 2, 0.04)):   # seconda andatura per gli apparati lenti a rispondere

@@ -76,6 +76,17 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         rete = ipaddress.ip_interface(lan).network
         in_linea |= {n for n, v in switch.items() if v.get("ip") and ipaddress.ip_address(v["ip"]) not in rete}
     in_linea -= sonda_su
+    mac_lan = next((x["mac"].lower() for x in disp if lan and x.get("ip") == lan.split("/")[0]), "")   # il router, dal lato della LAN
+    ospite_router = next((h for h in hosts for g in h.get("guest") or [] for c in g.get("nic") or [] if mac_lan and (c.get("mac") or "").lower() == mac_lan), None)
+    # il router puo' essere una VM: allora sta sulla stessa porta del suo host e delle altre VM dell'host
+    col_router = [mac_lan, *(x["mac"].lower() for x in disp if ospite_router and x.get("ip") and x["ip"] == ospite_router.get("ip")),
+                  *((c.get("mac") or "").lower() for g in (ospite_router or {}).get("guest") or [] for c in g.get("nic") or [])]
+
+    def verso_router(t: dict, dubbi: dict | None = None):
+        return next((t[m] for m in col_router if m and m in t), None) or (dubbi or {}).get(mac_lan)
+
+    # uno switch che ha la sonda da una parte e il router dall'altra sta in casa, qualunque indirizzo abbia
+    in_linea -= {n for n, v in (p.get("tabelle") or {}).items() if verso_router(v.get("mac") or {}, v.get("dubbi")) not in (None, v.get("sonda"))}
     # La porta da cui esce la sonda sta in tutti i percorsi misurati. Chi risponde senza muovere nessuna porta sta dalla sua stessa parte.
     percorsi = [{tuple(f) for f in r["porte"]} for r in risultati.values() if r.get("visto") and r.get("porte")]
     comuni = set.intersection(*percorsi) if len(percorsi) >= 4 else set()
@@ -90,8 +101,9 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
 
     linea = sorted(n for n in in_linea if n in switch)
     prec = "internet"
+    uscite = (risultati.get("internet") or {}).get("uscite") or {}
     for n in linea:   # Internet -> switch in linea
-        arco(prec, f"sw:{n}", "", False)
+        arco(prec, f"sw:{n}", f"porta {uscite[n]}" if len(linea) == 1 and uscite.get(n) else "", bool(len(linea) == 1 and uscite.get(n)))
         prec = f"sw:{n}"
     if not hosts:
         arco(prec, "opn", "", not linea)
@@ -124,27 +136,39 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         if not uplink:
             fdb_di.setdefault(mac, (sid, porta, v))
 
-    # --- access point che fanno anche da switch: la sonda dice su quale loro porta sta ogni MAC ---
-    mac_lan = (ip_dev.get(lan.split("/")[0]) or {}).get("mac", "").lower() if lan else ""
-    dietro: dict[str, dict[str, str]] = {}   # {AP: {mac: porta}} solo per chi sta oltre l'AP, cioe' non dalla parte del router
-    porta_su: dict[str, str] = {}            # {AP: porta verso il router}
-    for n, v in (p.get("ap") or {}).items():
-        pp = {m.lower(): q for m, q in (v.get("porte") or {}).items()}
-        su = pp.get(mac_lan)
-        io = risultati.get((ip_dev.get(v.get("ip")) or {}).get("mac"), {})
-        if not su and io.get("visto") and not io.get("porte"):
-            # il router non ha risposto: l'AP sta dal lato della sonda, quindi chi passa dagli switch sta tutto dall'altra parte
-            oltre = Counter(q for m, q in pp.items() if (risultati.get(m) or {}).get("porte"))
+    # --- un solo metodo per tutti: ogni switch (e ogni AP con piu' cavi) ha una tabella {mac: porta}, letta da lui o misurata dalla sonda ---
+    # Chi non sta sulla porta verso il router sta dietro lo switch; tra piu' switch in fila vale l'ultimo, quello con meno apparati dietro.
+    tab: dict[str, dict[str, str]] = {}
+    for sid, porta, mac, _, _ in righe:
+        tab.setdefault(sid, {}).setdefault(mac, str(porta))
+    for n, v in (p.get("tabelle") or {}).items():
+        if n in switch:
+            tab[f"sw:{n}"] = {**{m.lower(): str(q) for m, q in (v.get("mac") or {}).items()}, **tab.get(f"sw:{n}", {})}
+    tab_ap = {f"ap:{n}": v for n, v in (p.get("ap") or {}).items() if n in aps}
+    tab.update({k: {m.lower(): q for m, q in (v.get("porte") or {}).items()} for k, v in tab_ap.items()})
+    porta_su: dict[str, str] = {}   # {nodo: porta verso il router}
+    for nid, t in tab.items():
+        su = verso_router(t, {m: str(q) for m, q in (((p.get("tabelle") or {}).get(nid[3:]) or {}).get("dubbi") or {}).items()})
+        if not su and nid in tab_ap:   # il router non risponde agli AP: stanno dalla sua parte gli apparati che uno switch vede altrove rispetto all'AP
+            io = (ip_dev.get(tab_ap[nid].get("ip")) or {}).get("mac", "").lower()
+            altrove = {m for sid, x in tab.items() if sid not in tab_ap and io in x and verso_router(x) not in (None, x[io]) for m, q in x.items() if q != x[io]}
+            if not altrove and (risultati.get(io) or {}).get("visto") and not risultati[io].get("porte"):
+                altrove = {m for m, r in risultati.items() if r.get("porte")}
+            oltre = Counter(q for m, q in t.items() if m in altrove)
             su = next((q for q, c in oltre.most_common(1) if c >= 2 and c > 0.6 * sum(oltre.values())), None)
-        if n in aps and su:
-            porta_su[n] = su
-            dietro[n] = {m: q for m, q in pp.items() if q != su}
+        if su:
+            porta_su[nid] = su
+    dietro = {nid: {m: q for m, q in tab[nid].items() if q != su} for nid, su in porta_su.items()}
 
-    def sotto_ap(mac: str) -> tuple[str, str] | None:
-        """(AP, porta) a cui e' attaccato un MAC; con piu' AP in fila vale l'ultimo, quello con meno apparati dietro."""
-        chi = [n for n, x in dietro.items() if mac.lower() in x]
-        n = min(chi, key=lambda k: len(dietro[k]), default=None)
-        return (n, dietro[n][mac.lower()]) if n else None
+    def sotto(mac: str) -> tuple[str, str, bool] | None:
+        """(nodo, porta, certo) a cui e' attaccato un MAC. Non certo se su quella porta c'e' un AP che non sa dire se il MAC sta dietro di lui."""
+        mac = mac.lower()
+        nid = min((k for k, x in dietro.items() if mac in x), key=lambda k: len(dietro[k]), default=None)
+        if not nid:
+            return None
+        dubbio = any(dietro[nid].get((ip_dev.get(v.get("ip")) or {}).get("mac", "").lower()) == dietro[nid][mac] and mac not in tab[k]
+                     and (ip_dev.get(v.get("ip")) or {}).get("mac", "").lower() != mac for k, v in tab_ap.items() if k != nid)
+        return nid, dietro[nid][mac], not dubbio
 
     # --- host di virtualizzazione: scatola con dentro i suoi switch virtuali e gli ospiti ---
     ip_host = {h["ip"] for h in hosts if h.get("ip")}
@@ -159,7 +183,8 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
                 arco(hid, f"ap:{g['nome']}", "VM", True)
                 mac_ospiti.update((nic.get("mac") or "").lower() for nic in g.get("nic") or [])
                 continue
-            if g.get("stato") != "running":
+            accesa = any((mac_dev.get((c.get("mac") or "").lower()) or {}).get("online") for c in g.get("nic") or [])
+            if g.get("stato") != "running" and not accesa:   # l'inventario puo' essere vecchio: se risponde in rete e' accesa
                 spenti += 1
                 continue
             for i, nic in enumerate(g.get("nic") or [{}]):
@@ -188,20 +213,21 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
     # cavi dichiarati: l'host con un cavo verso lo switch in linea sta a monte, gli altri stanno sotto il loro switch
     for h in hosts:
         hid, lan_cavi, monte = f"h:{h['id']}", [], False
-        if (s := sotto_ap((ip_dev.get(h.get("ip")) or {}).get("mac", ""))) and not h.get("ospitato_da"):   # la misura vale piu' del cavo dichiarato
-            arco(f"ap:{s[0]}", hid, f"porta {s[1]}", True)
+        if (s := sotto((ip_dev.get(h.get("ip")) or {}).get("mac", ""))) and not h.get("ospitato_da"):   # la misura vale piu' del cavo dichiarato
+            arco(s[0], hid, f"porta {s[1]}", s[2])
             continue
         for c in h.get("cavi") or []:
             if f"sw:{c['switch']}" not in nodi:
                 continue
             if c["switch"] in linea:
-                arco(f"sw:{c['switch']}", hid, c["nic"], False)
+                verso_casa = ((p.get("tabelle") or {}).get(c["switch"]) or {}).get("sonda")
+                arco(f"sw:{c['switch']}", hid, f"porta {verso_casa} · {c['nic']}" if verso_casa else c["nic"], bool(verso_casa))
                 monte = True
             else:
                 lan_cavi.append(c)
         for c in lan_cavi:
             if monte:
-                arco(hid, f"sw:{c['switch']}", f"{c['nic']} ↔ porta {c['porta']}", True)
+                arco(hid, f"sw:{c['switch']}", f"{c['nic']} ↔ porta {porta_su.get('sw:' + c['switch'], c['porta'])}", True)
             else:
                 arco(f"sw:{c['switch']}", hid, f"porta {c['porta']} · {c['nic']}", True)
 
@@ -209,8 +235,8 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         """(id del genitore, etichetta, certo) per un dispositivo o un AP; None se non c'e' una misura."""
         if w and f"ap:{w.get('ap')}" in nodi:
             return f"ap:{w['ap']}", w.get("ssid") or "", True
-        if s := sotto_ap(mac):
-            return f"ap:{s[0]}", f"porta {s[1]}", True
+        if s := sotto(mac):
+            return s[0], f"porta {s[1]}", s[2]
         if mac.lower() in fdb_di:
             sid, porta, _ = fdb_di[mac.lower()]
             return sid, f"porta {porta}", True
@@ -238,8 +264,8 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
                 pp = (risultati.get(x["mac"]) or {}).get("porte", [])
                 su = [(s, q) for s, q in pp if s != n and s not in linea and (s, q) not in origine]
                 sue = [q for s, q in pp if s == n]
-                if s := sotto_ap(x["mac"]):
-                    arco(f"ap:{s[0]}", f"sw:{n}", f"porta {s[1]}" + (f" ↔ porta {sue[0]}" if len(sue) == 1 else ""), True)
+                if s := sotto(x["mac"]):
+                    arco(s[0], f"sw:{n}", f"porta {s[1]}" + (f" ↔ porta {porta_su[f'sw:{n}']}" if f"sw:{n}" in porta_su else ""), s[2])
                 elif len(su) == 1:
                     arco(f"sw:{su[0][0]}", f"sw:{n}", f"porta {su[0][1]}" + (f" ↔ porta {sue[0]}" if sue else ""), True)
             continue
@@ -264,11 +290,26 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         if gen := genitore(x["mac"], x["ip"], x.get("wifi")):
             arco(gen[0], nid, gen[1], gen[2])
 
+    # Il primo switch della casa, se nessuno sa dire dove sta: attaccato all'host che fa girare il router.
+    casa = f"h:{ospite_router['id']}" if ospite_router else None
+    if casa and porta_su and not any(a["a"] == casa for a in archi):   # nessun cavo dichiarato: il router sta oltre lo switch in linea, dalla parte della sonda
+        q = ((p.get("tabelle") or {}).get(linea[-1]) or {}).get("sonda") if linea else None
+        arco(prec, casa, f"porta {q}" if q else "", bool(q))
+    for nid in porta_su:
+        if casa and nid.startswith("sw:") and nid[3:] not in linea and dietro[nid] and not any(a["a"] == nid for a in archi):
+            sopra = min((k for k in dietro if set(dietro[nid]) < set(dietro[k])), key=lambda k: len(dietro[k]), default=None)
+            q = {dietro[sopra][m] for m in dietro[nid]} if sopra else set()
+            if len(q) == 1:
+                arco(sopra, nid, f"porta {q.pop()} ↔ porta {porta_su[nid]}", True)
+            elif not sopra:
+                arco(casa, nid, f"porta {porta_su[nid]}", True)
     # Un solo switch senza posto e una sola porta di AP con un cavo e nessun apparato riconosciuto: per esclusione vanno insieme.
-    soli = [n for n in switch if n not in linea and not any(a["a"] == f"sw:{n}" for a in archi)]
-    libere = [(n, q) for n, su in porta_su.items() for q in p["ap"][n].get("su") or [] if q != su and q not in dietro[n].values()]
+    soli = [n for n in switch if n not in linea and not any(a["a"] == f"sw:{n}" and a["certo"] for a in archi)]
+    libere = [(k, q) for k, v in tab_ap.items() if k in porta_su for q in v.get("su") or [] if q != porta_su[k] and q not in dietro[k].values()]
     if len(soli) == 1 and len(libere) == 1:
-        arco(f"ap:{libere[0][0]}", f"sw:{soli[0]}", f"porta {libere[0][1]}", False)
+        sid = f"sw:{soli[0]}"
+        archi[:] = [a for a in archi if a["a"] != sid]
+        arco(libere[0][0], sid, f"porta {libere[0][1]}" + (f" ↔ porta {porta_su[sid]}" if sid in porta_su else ""), False)
 
     noti = {n.get("ip") for n in nodi.values()} | {x["ip"] for x in disp} | ip_host | set(ip_switch) | set(ip_ap)
     famiglia = {"switch": "rete", "access point": "rete", "router": "rete", "hypervisor": "server", "nas": "server", "stampante": "stampante",
@@ -312,6 +353,19 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         if vl.get(a["a"]):
             a["vlan"] = vl[a["a"]]
 
+    # Piu' apparati con il cavo sulla stessa porta e nessuno switch conosciuto in mezzo: c'e' uno switch non gestito, che nessuno puo' interrogare.
+    per_porta_fis: dict[tuple, list] = {}
+    for a in archi:
+        if a["da"] in porta_su and a["certo"] and a["porta"] and nodi.get(a["a"], {}).get("tipo") != "wifi":
+            per_porta_fis.setdefault((a["da"], a["porta"].split(" ")[1]), []).append(a)
+    for (da, q), gruppo in per_porta_fis.items():
+        if len(gruppo) > 1 and not any(nodi[a["a"]]["tipo"] in ("switch", "ap") for a in gruppo):
+            nid = f"u:{da}:{q}"
+            nodi[nid] = {"id": nid, "tipo": "switch", "nome": "Switch non gestito", "ip": "", "online": True}
+            for a in gruppo:
+                a["da"], a["porta"] = nid, ""
+            arco(da, nid, f"porta {q}", False)
+
     # Porte degli switch: quelle usate da un collegamento (dal lato dello switch), quelle con il cavo inserito (dal driver) e quante ne ha.
     for sid, nodo in [(k, x) for k, x in nodi.items() if x["tipo"] == "switch"]:
         v = switch.get(nodo["nome"], {})
@@ -331,6 +385,13 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         nodo["n_porte"] = max([len(porte_drv) or (12 if v.get("unita") == "pacchetti" else 5 if v else 0), *usate])   # shortcut: senza driver, Zyxel XGS1250-12 / Netgear GS105E
         if not nodo["n_porte"]:
             del nodo["n_porte"]
+        for x in porte_drv:   # un cavo collegato e nessun apparato riconosciuto (es. sta in una VLAN che la sonda non raggiunge): si mostra e si puo' rinominare
+            if x["su"] and x["n"] not in usate and str(x["n"]) != porta_su.get(sid) and sid in porta_su:
+                v_porta = x.get("pvid") if x.get("pvid") not in (None, 1) else None
+                nid = f"x:{sid[3:]}:{x['n']}"
+                nodi[nid] = {"id": nid, "tipo": "lan", "nome": "Apparato sconosciuto", "ip": "", "mac": "", "online": True, "produttore": "", "mac_privato": False,
+                             "icona": "altro", "os": "", "ruolo": "", "fonti": [], "rete": "", "ssid": "", "banda": "", "segnale": None, "vlan": v_porta}
+                archi.append({"da": sid, "a": nid, "porta": f"porta {x['n']}", "certo": True, **({"vlan": v_porta} if v_porta else {})})
 
     # Quello che non ha un collegamento misurato non si attacca a caso: resta in una lista a parte.
     con_padre = {a["a"] for a in archi}

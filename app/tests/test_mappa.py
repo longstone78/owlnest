@@ -185,3 +185,28 @@ def test_ap_usato_come_switch():
     assert padre(r, "sw:t") == {"da": "ap:AP8", "a": "sw:t", "porta": "porta lan2", "certo": False}  # per esclusione
     porte["ap"]["AP8"]["su"].append("lan5")                                                             # due porte libere: non si sceglie
     assert "sw:t" in costruisci(disp, aps, porte, inventario=inv)["non_collocati"]
+
+
+def test_mappa_dalle_tabelle_di_ogni_switch():
+    """s: switch con i contatori; g: switch gestito (SNMP) dietro s. Nessun cavo dichiarato."""
+    R = "02:00:00:00:00:99"
+    disp = [d(R, "198.51.100.1"), d("aa:g", "198.51.100.12"), d("aa:1", "198.51.100.31"), d("aa:2", "198.51.100.32"), d("aa:3", "198.51.100.33"),
+            d("aa:4", "198.51.100.34"), d("aa:5", "198.51.100.35")]
+    inv = {"host": [{"id": "h", "nome": "h", "ip": "198.51.100.2", "cavi": [], "guest": [
+        {"id": 1, "nome": "router", "tipo": "qemu", "stato": "running", "nic": [{"nome": "net0", "mac": R, "bridge": "b"}]}]}]}
+    porte = {"switch": {"s": {"ip": "192.0.2.5"}, "g": {"ip": "198.51.100.12"}}, "origine": [], "dispositivi": {},
+             "tabelle": {"s": {"sonda": 5, "mac": {R: 1, "aa:g": 2, "aa:1": 2, "aa:2": 3, "aa:3": 4, "aa:4": 4}}}}
+    fdb = [{"mac": m, "porta": q, "vlan": None} for m, q in ((R, "8"), ("aa:2", "8"), ("aa:1", "3"))]
+    scoperta = {"host": {"198.51.100.12": {"snmp": {"nome": "g", "fdb": fdb}, "driver": {"dati": {"porte": [
+        {"n": i, "nome": str(i), "su": i in (3, 4, 8), "velocita": "", "pvid": 10 if i == 4 else 1} for i in range(1, 9)]}}}}}
+    r = costruisci(disp, {}, porte, lan="198.51.100.1/24", inventario=inv, scoperta=scoperta)
+    assert padre(r, "sw:s") == {"da": "h:h", "a": "sw:s", "porta": "porta 1", "certo": True}
+    assert padre(r, "h:h")["da"] == "internet"
+    assert padre(r, "sw:g") == {"da": "sw:s", "a": "sw:g", "porta": "porta 2 ↔ porta 8", "certo": True}
+    assert (padre(r, "d:aa:1")["da"], padre(r, "d:aa:1")["porta"]) == ("sw:g", "porta 3")        # sta dietro tutti e due: vale l'ultimo
+    assert padre(r, "d:aa:2")["porta"] == "porta 3" and padre(r, "d:aa:2")["da"] == "sw:s"
+    assert padre(r, "u:sw:s:4") == {"da": "sw:s", "a": "u:sw:s:4", "porta": "porta 4", "certo": False}   # due apparati, una porta
+    assert {a["a"] for a in r["archi"] if a["da"] == "u:sw:s:4"} == {"d:aa:3", "d:aa:4"}
+    ignoto = next(n for n in r["nodi"] if n["id"] == "x:g:4")
+    assert ignoto["vlan"] == 10 and padre(r, "x:g:4")["da"] == "sw:g"
+    assert "d:aa:5" in r["non_collocati"]

@@ -56,3 +56,14 @@ def test_porte_degli_ap(monkeypatch):
     dove["198.51.100.7"] = "lan2"; cont.pop("lan1")
     assert sonda.porte_ap([{"nome": "A", "ip": "198.51.100.9"}], b, {}, lambda *a: None, manda, lambda s: None) == {}   # un cavo solo
     assert sonda.porta_mossa([{"a": 100, "b": 90}, {"a": 95, "b": 2}], 100) == "a" and sonda.porta_mossa([{"a": 100, "b": 90}] * 2, 100) == ""
+
+
+def test_verso_del_traffico_e_tabelle():
+    a, b = {1: (0, 0), 2: (0, 0), 5: (0, 50)}, {1: (5, 100), 2: (0, 3), 5: (100, 60)}
+    assert sonda.mosse(a, b, {1: (5, 0)}, 1.0, 100) == ({5}, {1})
+    N = None
+    m = {"aa:1": {"s": (5, 1), "t": (N, N)}, "aa:2": {"s": (N, N), "t": (N, N)}, "aa:3": {"s": (5, 3), "t": (N, N)},
+         "aa:t": {"s": (N, N), "t": (1, N)}, "aa:4": {"t": (N, N)}}   # aa:4: misura dubbia su s, non si inventa
+    t = sonda.tabelle(m, ["s", "t", "muto"])
+    assert t["s"] == {"sonda": 5, "mac": {"aa:1": 1, "aa:2": 5, "aa:3": 3, "aa:t": 5}}
+    assert t["t"]["sonda"] == 1 and "aa:t" not in t["t"]["mac"] and t["t"]["mac"]["aa:4"] == 1 and "muto" not in t

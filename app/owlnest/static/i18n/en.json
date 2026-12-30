@@ -843,5 +843,7 @@
 "Accesso già configurato": "Login already configured",
 "senza password": "no password",
 "Utente e password": "Username and password",
-"Porte non leggibili": "Ports could not be read"
+"Porte non leggibili": "Ports could not be read",
+"Switch non gestito": "Unmanaged switch",
+"Apparato sconosciuto": "Unknown device"
 }

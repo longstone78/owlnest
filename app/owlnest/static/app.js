@@ -644,7 +644,7 @@ async function disegnaMappa() {
     svg += forma + `<text class="titolo" x="${x.x + 14}" y="${x.y + 19}">${x.tipo === "nuvola" ? "📶 " : ""}${esc(corto(x.titolo, 27))}${x.vlan ? ` <tspan class="vlan-etichetta" style="fill:hsl(${tinta(String(x.vlan))} 70% 62%)">VLAN ${x.vlan}</tspan>` : ""}${x.bande ? ` <tspan class="et">${esc(x.bande)}</tspan>` : ""}</text>`;
     x.items.forEach((n, i) => {
       const y = x.y + CAP + i * IT + 12;
-      svg += `<g ${n.mac ? `data-mac="${esc(n.mac)}" ` : ""}${n.mac || n.ip ? attrNodo(n) : ""}><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
+      svg += `<g ${n.mac ? `data-mac="${esc(n.mac)}" ` : ""}${attrNodo(n)}><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
         + `<text x="${x.x + 34}" y="${y + 4}">${esc(corto(n.nome, ripete(n) ? 26 : 15))}</text>`
         + (!ripete(n) && (n.ruolo || n.produttore || n.mac_privato) ? `<text class="et" x="${x.x + GW - 12}" y="${y + 4}" text-anchor="end">${esc(corto(n.ruolo || n.produttore || t("MAC privato"), 14))}</text>` : "") + `</g>`;
     });

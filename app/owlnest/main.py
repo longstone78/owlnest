@@ -711,7 +711,7 @@ async def api_porte_avvia(request: Request):
         modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
     except ValueError:
         modo = "porte"
-    bersagli = [{"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti() if x["online"] and x["ip"]]
+    bersagli = [{"mac": x["mac"], "ip": x["ip"], "wifi": bool(x["wifi"])} for x in dispositivi_correnti() if x["online"] and x["ip"]]
     _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
                       oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")
