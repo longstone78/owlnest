@@ -31,7 +31,7 @@ systemctl status owlnest-sonda.path owlnest-scoperta.path   # entrambi "active (
 |---|---|---|
 | `owlnest-sonda` | `tools/sonda_porte.py` | *Ricostruisci la mappa*, *Cerca le porte*, *Riconosci i dispositivi* |
 | `owlnest-scoperta` | `tools/scoperta.py` | *Scopri la rete*, *Analizza*, *Salva e prova*, VLAN delle porte |
-| `owlnest-annunci` | `tools/ascolta_annunci.py` | nomi dei dispositivi; è sempre attivo, ma ascolta soltanto |
+| `owlnest-annunci` | `tools/ascolta_annunci.py` | nomi dei dispositivi; è sempre attivo, ascolta e ogni 5 minuti chiede i nomi via mDNS |
 
 Installa la sonda **prima** di usare questi pulsanti. Senza, la richiesta resta in `data/` e la pagina continua ad
 aspettare; una richiesta di scoperta contiene anche gli accessi che owlnest conosce, e solo la sonda la cancella.
@@ -57,8 +57,11 @@ cartella `tools/` e lancia come root, in un servizio systemd:
 
 ```bash
 python3 tools/ascolta_annunci.py --interfaccia nic0 --file /var/lib/owlnest-annunci.json \
-  --invia root@192.0.2.10:/opt/owlnest/data/annunci-nodo1.json
+  --invia root@192.0.2.10:/opt/owlnest/data/annunci-nodo1.json --vlan
 ```
+
+Con `--vlan` chiede i nomi anche nelle VLAN mappate, cioè quelle con un indirizzo su OPNsense, senza prendere un
+indirizzo lì. *Scopri la rete* scansiona le stesse VLAN passando dal router, se il firewall lo permette.
 
 owlnest legge tutti i file `data/annunci*.json`. Serve una chiave SSH verso la macchina di owlnest.
 

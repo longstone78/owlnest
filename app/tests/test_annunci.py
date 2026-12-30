@@ -65,6 +65,34 @@ def test_ascolto_si_accumula_e_si_pulisce():
     assert aa.pulisci(t, 1002) and not aa.pulisci(t, 1002 + 91 * 86400)
 
 
+def test_domanda_nella_vlan():
+    f = aa.domanda(MB, 10, "_http._tcp.local")
+    assert f[12:16] == b"\x81\x00\x00\x0a" and f[30:32] == b"\xa9\xfe" and aa.somma_ip(f[18:38]) == 0 and bpf(aa.filtro(), f)
+    assert aa.domanda(MB, 0, "a.local")[12:14] == b"\x08\x00" and aa.leggi_frame(f) is None   # la propria domanda non e' un nome
+    assert aa.leggi_vlan('[{"tag": 10}, {"tag": 0}]') == [10] and aa.leggi_vlan("") == []
+
+
+def test_due_nomi_a_turno_non_si_rincorrono():
+    t = {}
+    for n in ("uno", "due", "uno", "due"):
+        aa.aggiungi(t, {"mac": MAC, "ip": "", "mdns": {n}, "istanze": set(), "dhcp": ""}, 1000)
+    assert t[MAC]["mdns"] == ["due", "uno"]
+
+
+def test_scoperta_nelle_vlan_mappate(client, tmp_path, monkeypatch):  # noqa: F811
+    from owlnest import main
+    monkeypatch.setitem(main.stato, "opnsense", {"interfacce": [
+        {"identifier": "lan", "addr4": "198.51.100.1/24", "vlan_tag": None}, {"identifier": "opt1", "description": "OSPITI", "addr4": "203.0.113.1/24", "vlan_tag": "10"},
+        {"identifier": "opt2", "addr4": None, "vlan_tag": "20"}]})
+    main._scrivi_vlan()
+    assert json.loads((tmp_path / "vlan.json").read_text()) == [{"tag": 10, "nome": "OSPITI", "rete": "203.0.113.0/24"}]
+    assert client.post("/api/scoperta/avvia", json={}).status_code == 200
+    assert json.loads((tmp_path / "scoperta_richiesta.json").read_text())["vlan"] == ["203.0.113.0/24"]
+    (tmp_path / "scoperta.json").write_text(json.dumps({"host": {"203.0.113.9": {"mac": ""}}}))
+    main.stato["dispositivi_opn"]["arp"].append({"mac": MAC, "ip": "203.0.113.9", "intf_description": "OSPITI", "expired": False})
+    assert main._scoperta()["host"]["203.0.113.9"]["mac"] == MAC
+
+
 def test_nome_annunciato_scarta_i_codici():
     assert nomi.annunciato({"mdns": {"nomi": ["3061fa4aa5854036acabb5dffa5788d5", "02F48C1C1E490000", "Casa"]}}) == "Casa"
     assert nomi.annunciato({"mdns": {"host": ["salotto"], "nomi": ["Aaa", "salotto"]}}) == "salotto"

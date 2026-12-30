@@ -153,6 +153,7 @@ async def lifespan(app: FastAPI):
         s = await opn.stato()
         _calcola_traffico(s["traffico"])
         stato["opnsense"] = s
+        _scrivi_vlan()
 
     async def f_opn_disp():
         stato["dispositivi_opn"] = await opn.dispositivi()
@@ -384,6 +385,36 @@ def _ap_mappa() -> dict[str, dict]:
 def _arp() -> dict[str, str]:
     """{ip: mac} dalla tabella ARP di OPNsense: tiene tutti gli indirizzi, mentre un dispositivo ne mostra uno solo."""
     return {r["ip"]: r["mac"].lower() for r in (stato["dispositivi_opn"] or {}).get("arp", []) if r.get("ip") and r.get("mac") and not r.get("expired")}
+
+
+def _vlan_mappate() -> list[dict]:
+    """[{"tag","nome","rete"}] delle VLAN con un indirizzo su OPNsense: sono quelle che owlnest puo' raggiungere passando dal router."""
+    out = []
+    for i in (stato["opnsense"] or {}).get("interfacce", []):
+        try:
+            out.append({"tag": int(i["vlan_tag"]), "nome": i.get("description") or "", "rete": str(ipaddress.IPv4Interface(i["addr4"]).network)})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(out, key=lambda v: v["tag"])
+
+
+def _scrivi_vlan() -> None:
+    """vlan.json per tools/ascolta_annunci.py: si riscrive solo quando cambia."""
+    p, v = _porte_file("vlan.json"), _vlan_mappate()
+    if _json_o_none(p) != v:
+        tmp = p.with_name("vlan.json.tmp")
+        tmp.write_text(json.dumps(v))
+        tmp.replace(p)
+
+
+def _scoperta() -> dict | None:
+    """scoperta.json; oltre un router la scoperta non vede i MAC, quindi quelli mancanti si prendono dalla tabella ARP di OPNsense."""
+    ris = _json_o_none(_porte_file("scoperta.json"))
+    arp = _arp()
+    for ip, h in ((ris or {}).get("host") or {}).items():
+        if not h.get("mac") and arp.get(ip):
+            h["mac"] = arp[ip]
+    return ris
 
 
 def _apparati(disp: list[dict]) -> dict[str, dict]:
@@ -689,7 +720,7 @@ async def api_mappa(request: Request):
     disp = dispositivi_correnti()
     m = costruisci_mappa(disp, _ap_mappa(), arp=_arp(), porte=_json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
                          riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
-                         inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
+                         inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_scoperta())
     nomi_unici.applica_mappa(m["nodi"], disp, _apparati(disp), *_nomi_scelti())   # dopo: la struttura usa i nomi interni
     return m
 
@@ -792,7 +823,7 @@ def _avvia_scoperta(richiesta: dict) -> None:
 @app.get("/api/scoperta")
 async def api_scoperta(request: Request):
     utente(request)
-    ris = _json_o_none(_porte_file("scoperta.json")) or {}
+    ris = _scoperta() or {}
     cred = _json_o_none(_porte_file("credenziali.json")) or []
     esiti = ris.get("esiti") or {}
     da = []
@@ -922,8 +953,8 @@ async def api_scoperta_avvia(request: Request):
         reti_ = [str(ipaddress.ip_network(r.strip(), strict=False)) for r in dati.get("reti") or []]
     except ValueError as e:
         raise HTTPException(400, f"rete non valida: {e}") from e
-    _avvia_scoperta({"reti": reti_, "ascolto": 45, "max_minuti": min(int(dati.get("max_minuti") or 180), 1440)})
-    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="scoperta della rete", oggetto="", dettagli={"reti": reti_ or "locali"}, esito="ok")
+    _avvia_scoperta({"reti": reti_, "vlan": [v["rete"] for v in _vlan_mappate()], "ascolto": 45, "max_minuti": min(int(dati.get("max_minuti") or 180), 1440)})
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="scoperta della rete", oggetto="", dettagli={"reti": reti_ or ["locali", *(v["rete"] for v in _vlan_mappate())]}, esito="ok")
     return {"ok": True}
 
 

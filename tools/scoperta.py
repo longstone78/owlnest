@@ -17,7 +17,7 @@ Poi classifica ogni dispositivo e prepara l'elenco "da analizzare": apparati di 
 per i quali non si e' ancora capito nulla. owlnest chiede all'utente utente e password e rilancia la fase accessi.
 
 File in DATA (cartella dell'app + /data, oppure --dati):
-  scoperta_richiesta.json  <- {"reti": [...], "ascolto": 45, "max_minuti": 180, "solo": [ip], "gestiti": [ip]}
+  scoperta_richiesta.json  <- {"reti": [...], "vlan": [reti delle VLAN, in piu' di quelle locali], "ascolto": 45, "max_minuti": 180, "solo": [ip], "gestiti": [ip]}
   credenziali.json         <- [{"id","ip" (o "*"),"tipo":"snmp"|"ssh","utente","password","community"}]
   scoperta_stato.json      -> avanzamento
   scoperta.json            -> risultato
@@ -697,7 +697,7 @@ def main() -> None:
     comunita = [*COMMUNITY, *[c["community"] for c in cred if c.get("tipo") == "snmp" and c.get("community")]]
     try:
         if not solo:
-            reti = ric.get("reti") or reti_locali()
+            reti = ric.get("reti") or list(dict.fromkeys([*reti_locali(), *(ric.get("vlan") or [])]))
             bl = blocchi(reti)
             stato(fase="host", fatti=0, totale=len(bl), inizio=t0)
             for n, b in enumerate(bl):

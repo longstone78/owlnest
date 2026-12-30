@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """Ascolta i nomi con cui i dispositivi si annunciano (mDNS e richieste DHCP) e li salva per MAC.
 
-Solo ascolto: non manda pacchetti e non cambia nessuna configurazione. Legge i frame dell'interfaccia di rete, quindi su una
-porta che porta piu' VLAN (per esempio quella di un host Proxmox) sente i nomi di tutte le VLAN, anche senza un indirizzo li'.
+Non cambia nessuna configurazione. Legge i frame dell'interfaccia di rete, quindi su una porta che porta piu' VLAN (per esempio
+quella di un host Proxmox) sente i nomi di tutte le VLAN, anche senza un indirizzo li'. Ogni 5 minuti chiede "chi c'e'?" via mDNS
+nella rete dell'interfaccia; con --vlan lo chiede anche in ogni VLAN mappata su OPNsense, mettendo l'etichetta al frame. L'elenco
+delle VLAN lo scrive owlnest in vlan.json, accanto al file dei nomi (con --invia si legge dalla macchina di owlnest).
 Gira come root, sulla macchina di owlnest o su un'altra; in questo caso --invia copia il file via ssh.
 
 Uso: ascolta_annunci.py --file data/annunci.json [--interfaccia eth0 ...] [--invia root@192.0.2.10:/opt/owlnest/data/annunci-nodo1.json]
-                        [--secondi 60]
+                        [--vlan] [--secondi 60]
 File: {"mac": {"mdns": [nome host], "istanze": [nome del servizio], "dhcp": nome, "ip": ip, "visto": secondi}}
 """
 import argparse, ctypes, json, re, select, shlex, socket, struct, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scoperta import dns_leggi   # noqa: E402
+from scoperta import dns_domanda, dns_leggi   # noqa: E402
 
 GIORNI = 90          # un nome non piu' sentito da tanto si dimentica
 MAX_MAC = 2000       # e l'elenco non cresce senza fine se qualcuno annuncia MAC inventati
 ETH_P_ALL = 3
+OGNI = 300           # secondi tra una domanda e l'altra
+DOMANDE = ("_services._dns-sd._udp.local", "_workstation._tcp.local", "_companion-link._tcp.local", "_rdlink._tcp.local", "_airplay._tcp.local",
+           "_googlecast._tcp.local", "_smb._tcp.local", "_ipp._tcp.local", "_http._tcp.local")
 
 
 def filtro(porte=(5353, 67)) -> list:
@@ -44,6 +49,40 @@ def apri(interfaccia: str) -> socket.socket:
     s.bind((interfaccia, 0))
     s.setsockopt(263, 1, struct.pack("iHH8s", socket.if_nametoindex(interfaccia), 2, 0, b""))   # SOL_PACKET, ADD_MEMBERSHIP, ALLMULTI
     return s
+
+
+def somma_ip(b: bytes) -> int:
+    s = sum(struct.unpack(f">{len(b) // 2}H", b))
+    s = (s >> 16) + (s & 0xFFFF)
+    return ~(s + (s >> 16)) & 0xFFFF
+
+
+def domanda(mac: bytes, vlan: int, nome: str) -> bytes:
+    """Frame con una domanda mDNS. Mittente link-local (169.254.x.y): vale in ogni rete e non occupa un indirizzo di nessuno."""
+    dns = dns_domanda(nome)[:-2] + b"\x00\x01"   # risposta in multicast: quella diretta non arriverebbe
+    udp = struct.pack(">4H", 5353, 5353, 8 + len(dns), 0) + dns
+    mittente = bytes([169, 254, 1 + mac[4] % 254, mac[5]])
+    ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 255, 17, 0, mittente, bytes([224, 0, 0, 251]))
+    ip = ip[:10] + struct.pack(">H", somma_ip(ip)) + ip[12:]
+    return b"\x01\x00\x5e\x00\x00\xfb" + mac + (struct.pack(">HH", 0x8100, vlan) if vlan else b"") + b"\x08\x00" + ip + udp
+
+
+def chiedi(s: socket.socket, vlan: list[int]) -> None:
+    mac = s.getsockname()[4]
+    for v in [0, *vlan]:
+        for n in DOMANDE:
+            try:
+                s.send(domanda(mac, v, n))
+            except OSError as e:
+                print(f"domanda in VLAN {v} non riuscita: {e}", file=sys.stderr, flush=True)
+                break
+
+
+def leggi_vlan(testo: str) -> list[int]:
+    try:
+        return [int(v["tag"]) for v in json.loads(testo) if 1 < int(v["tag"]) < 4095]
+    except (ValueError, TypeError, KeyError):
+        return []
 
 
 def nomi_mdns(d: bytes, ip: str) -> tuple[set, set]:
@@ -91,10 +130,11 @@ def leggi_frame(f: bytes) -> dict | None:
 
 
 def aggiungi(tutti: dict, a: dict, adesso: float) -> bool:
-    """Mette un annuncio nell'elenco; True se va salvato. Il nome host piu' recente sostituisce il precedente."""
+    """Mette un annuncio nell'elenco; True se va salvato. Un nome host nuovo va davanti ai precedenti, che restano:
+    un apparato puo' annunciarne piu' di uno a turno, e owlnest prende il primo leggibile."""
     v = tutti.setdefault(a["mac"], {"mdns": [], "istanze": [], "dhcp": "", "ip": "", "visto": 0})
     prima = json.dumps({k: v[k] for k in ("mdns", "istanze", "dhcp", "ip")})
-    v["mdns"] = sorted(a["mdns"])[:5] or v["mdns"]
+    v["mdns"] = [*sorted(a["mdns"] - set(v["mdns"])), *v["mdns"]][:5]
     v["istanze"] = sorted(set(v["istanze"]) | a["istanze"])[:20]
     v["dhcp"], v["ip"] = a["dhcp"] or v["dhcp"], a["ip"] or v["ip"]
     nuovo = json.dumps({k: v[k] for k in ("mdns", "istanze", "dhcp", "ip")}) != prima or adesso - v["visto"] > 3600
@@ -108,23 +148,26 @@ def pulisci(tutti: dict, adesso: float) -> dict:
     return dict(vivi[:MAX_MAC])
 
 
-def salva(p: Path, tutti: dict, invia: str) -> bool:
+def salva(p: Path, tutti: dict, invia: str) -> str | None:
+    """Il contenuto di vlan.json ("" se non c'e'), None se l'invio non e' riuscito."""
     testo = json.dumps(tutti, ensure_ascii=False)
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(testo)
     tmp.replace(p)
     if not invia:
-        return True
+        v = p.with_name("vlan.json")
+        return v.read_text() if v.exists() else ""
     chi, dove = invia.split(":", 1)
-    d = shlex.quote(dove)
+    d, v = shlex.quote(dove), shlex.quote(str(Path(dove).with_name("vlan.json")))
     try:
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", chi, f"cat > {d}.tmp && mv {d}.tmp {d}"],
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", chi, f"cat > {d}.tmp && mv {d}.tmp {d} && {{ cat {v} 2>/dev/null || true; }}"],
                            input=testo, text=True, capture_output=True, timeout=20)
     except subprocess.TimeoutExpired:
         r = None
     if not r or r.returncode:
         print(f"invio non riuscito: {r.stderr.strip() if r else 'tempo scaduto'}", file=sys.stderr, flush=True)
-    return bool(r and r.returncode == 0)
+        return None
+    return r.stdout
 
 
 def predefinita() -> str:
@@ -137,6 +180,7 @@ def main() -> None:
     a.add_argument("--file", required=True)
     a.add_argument("--interfaccia", action="append")
     a.add_argument("--invia", default="")
+    a.add_argument("--vlan", action="store_true", help="chiede anche nelle VLAN mappate: l'interfaccia deve portarle etichettate")
     a.add_argument("--secondi", type=float, default=0, help="si ferma dopo questo tempo (0 = mai)")
     o = a.parse_args()
     p = Path(o.file)
@@ -145,14 +189,20 @@ def main() -> None:
     except (OSError, ValueError):
         tutti = {}
     socks = [apri(i) for i in o.interfaccia or [predefinita()]]
-    inizio, ultimo, da_salvare = time.time(), 0.0, bool(tutti)
+    inizio, ultimo, da_salvare, chiesto, vlan = time.time(), 0.0, True, 0.0, []   # il primo salvataggio legge anche l'elenco delle VLAN
     while not o.secondi or time.time() - inizio < o.secondi:
+        if ultimo and time.time() - chiesto > OGNI:
+            chiesto, da_salvare = time.time(), True
+            for s in socks:
+                chiedi(s, vlan if o.vlan else [])
         for s in select.select(socks, [], [], 5)[0]:
             if x := leggi_frame(s.recv(65535)):
                 da_salvare |= aggiungi(tutti, x, time.time())
         if da_salvare and time.time() - ultimo > 15:   # al massimo un salvataggio ogni 15 s
             tutti = pulisci(tutti, time.time())
-            da_salvare, ultimo = not salva(p, tutti, o.invia), time.time()
+            risposta = salva(p, tutti, o.invia)
+            da_salvare, ultimo = risposta is None, time.time()
+            vlan = vlan if risposta is None else leggi_vlan(risposta)
     if da_salvare:
         salva(p, pulisci(tutti, time.time()), o.invia)
 

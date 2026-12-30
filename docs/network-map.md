@@ -31,7 +31,7 @@ systemctl status owlnest-sonda.path owlnest-scoperta.path   # both "active (wait
 |---|---|---|
 | `owlnest-sonda` | `tools/sonda_porte.py` | *Rebuild the map*, *Find switch ports*, *Identify devices* |
 | `owlnest-scoperta` | `tools/scoperta.py` | *Discover the network*, *Analyse*, *Save and test*, port VLANs |
-| `owlnest-annunci` | `tools/ascolta_annunci.py` | device names; always running, but it only listens |
+| `owlnest-annunci` | `tools/ascolta_annunci.py` | device names; always running, it listens and asks for names over mDNS every 5 minutes |
 
 Install the probe **before** using these buttons. Without it the request stays in `data/` and the page keeps waiting;
 a discovery request also contains the logins owlnest knows, and only the probe deletes it.
@@ -57,8 +57,11 @@ as root, in a systemd service:
 
 ```bash
 python3 tools/ascolta_annunci.py --interfaccia nic0 --file /var/lib/owlnest-annunci.json \
-  --invia root@192.0.2.10:/opt/owlnest/data/annunci-node1.json
+  --invia root@192.0.2.10:/opt/owlnest/data/annunci-node1.json --vlan
 ```
+
+With `--vlan` it also asks for names in the mapped VLANs, those with an address on OPNsense, without taking an address
+there. *Discover the network* scans the same VLANs through the router, if the firewall allows it.
 
 owlnest reads every `data/annunci*.json` file. It needs an SSH key for the owlnest machine.
 
