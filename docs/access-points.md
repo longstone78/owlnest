@@ -17,11 +17,28 @@ and `/etc/owlnest/firmware.sh`, then registers the AP. Then press *Add to home W
 **Without OpenWISP:** from the owlnest folder
 
 ```bash
-ap/setup-ap.sh root@192.168.1.11 read,act
+ap/setup-ap.sh root@192.168.1.11 read,act,vlan
 ```
 
 and add the AP to `config/aps.json` (see `config/aps.example.json`), then `docker compose restart owlnest`.
-`read` gives only reading; `act` adds the instant actions (move or disconnect a client, scan, reboot, firmware).
+`read` gives only reading; `act` adds the instant actions (move or disconnect a client, scan, reboot, firmware);
+`vlan` lets it change the VLANs of the ports, which means writing the `network` configuration.
+
+An access point set up before `vlan` existed gets it by itself: with OpenWISP, the first time you change a VLAN of its ports owlnest
+creates the template `owlnest VLAN`, which only carries the permission file, and assigns it to that AP. No SSH and no password.
+Remove the template from the device in OpenWISP to take the permission back. Without OpenWISP (with `no` at the end to take it back):
+
+```bash
+ap/permesso-vlan.sh root@192.168.1.11
+```
+
+## VLANs of the ports
+
+The first change on an AP without VLANs turns on VLAN filtering on `br-lan`: every port stays on VLAN 1 without tag,
+and the networks that were on `br-lan` (the address of the AP and its Wi-Fi) move to `br-lan.1`. If owlnest does not
+read back exactly what it asked for, or the AP does not answer, the AP goes back by itself within 30 seconds.
+To bring a VLAN to a port, set it with tag on the port of the cable towards the router too, and on every switch in between.
+From then on this AP does not take Wi-Fi networks on their own VLAN from the owlnest matrix, which needs `br-lan` without filtering.
 
 ## What owlnest may do on an AP
 

@@ -132,7 +132,7 @@ uci set openwisp.http.url={q(openwisp_url)}
 uci set openwisp.http.verify_ssl='1'
 uci set openwisp.http.cacert='/etc/openwisp/ca.pem'
 uci set openwisp.http.shared_secret={q(shared_secret)}
-uci set openwisp.http.management_interface='br-lan'
+uci set openwisp.http.management_interface='lan'
 uci -q get openwisp.http.tags >/dev/null || uci set openwisp.http.tags='owlnest'
 uci commit openwisp
 /etc/init.d/openwisp-config restart
@@ -145,7 +145,7 @@ for s in $(uci -q show rpcd | sed -n "s/^rpcd\\.\\([^.]*\\)\\.username='{hub_use
 S=$(uci add rpcd login)
 uci set rpcd.$S.username={q(hub_user)}
 uci set rpcd.$S.password="$(uhttpd -m {q(hub_password)})"
-for g in read act; do uci add_list rpcd.$S.read="owlnest-$g"; uci add_list rpcd.$S.write="owlnest-$g"; done
+for g in read act vlan; do uci add_list rpcd.$S.read="owlnest-$g"; uci add_list rpcd.$S.write="owlnest-$g"; done
 uci commit rpcd
 grep -qx /usr/share/rpcd/acl.d/owlnest.json /etc/sysupgrade.conf || echo /usr/share/rpcd/acl.d/owlnest.json >> /etc/sysupgrade.conf
 mkdir -p /etc/owlnest

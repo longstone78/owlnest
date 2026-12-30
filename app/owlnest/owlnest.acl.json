@@ -94,5 +94,23 @@
 				]
 			}
 		}
+	},
+	"owlnest-vlan": {
+		"description": "owlnest: VLAN per porta (scrive solo la configurazione di rete, con ripristino automatico)",
+		"write": {
+			"ubus": {
+				"uci": [
+					"add",
+					"set",
+					"delete",
+					"apply",
+					"confirm",
+					"rollback"
+				]
+			},
+			"uci": [
+				"network"
+			]
+		}
 	}
 }

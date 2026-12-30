@@ -1,12 +1,12 @@
 #!/bin/sh
 # Prepare an OpenWrt access point for owlnest over SSH (alternative to the "Add an access point" button):
-#   - rpcd user for owlnest ($UBUS_HUB_USER) with the owlnest ACL (read only, or read + actions)
+#   - rpcd user for owlnest ($UBUS_HUB_USER) with the owlnest ACL (read only, + actions, + VLANs of the ports)
 #   - /etc/owlnest/firmware.sh (firmware updates with owut) and the local CA in /etc/openwisp/ca.pem
-# Usage, from the owlnest folder: ap/setup-ap.sh <ssh-destination> [read|read,act]
+# Usage, from the owlnest folder: ap/setup-ap.sh <ssh-destination> [read|read,act|read,act,vlan]
 # The OpenWISP agent is not configured here: use the button in owlnest, or openwisp-config by hand.
 set -e
-H="$1"; GROUPS="${2:-read,act}"
-[ -n "$H" ] || { echo "usage: $0 <ssh-destination> [read|read,act]"; exit 1; }
+H="$1"; GROUPS="${2:-read,act,vlan}"
+[ -n "$H" ] || { echo "usage: $0 <ssh-destination> [read|read,act|read,act,vlan]"; exit 1; }
 D=$(cd "$(dirname "$0")/.." && pwd)
 set -a; . "$D/.env"; set +a
 U=${UBUS_HUB_USER:-hub}

@@ -9,11 +9,16 @@ dalla comunita' o da un LLM) che restituisce altro viene scartato. I driver rest
 """
 import importlib.util
 import re
+import time
 from pathlib import Path
 
 
 class ErroreDriver(Exception):
     """Il motivo, in parole che l'utente capisce, per cui il driver non e' entrato o non ha letto."""
+
+
+class SenzaPermesso(ErroreDriver):
+    """L'apparato ha respinto la modifica perche' l'utente non ha il permesso: non e' cambiato niente, si puo' riprovare."""
 
 
 def carica(cartella: Path = Path(__file__).parent) -> list:
@@ -95,3 +100,74 @@ def piano_porta(vlan: dict, pvid: dict, porta: int, nuovo_pvid: int, tagged: lis
         if (porte, tag) != (set(v["porte"]), set(v["tagged"])):
             cambiate[vid] = {"porte": porte, "tagged": tag}
     return cambiate, ({} if pvid.get(porta) == nuovo_pvid else {porta: nuovo_pvid})
+
+
+VUOTA = {"porte": set(), "tagged": set()}
+
+
+def _voce(porta: int, vid: int, vlan: dict) -> str:
+    v = vlan.get(vid, VUOTA)
+    return "assente" if porta not in v["porte"] else "con tag" if porta in v["tagged"] else "senza tag"
+
+
+def descrivi_porta(porta: int, vlan: dict, pvid: dict) -> str:
+    """Le VLAN di una porta in parole: serve a rimetterla a posto a mano se il ripristino non riesce."""
+    con_tag = [str(v) for v in sorted(vlan) if _voce(porta, v, vlan) == "con tag"]
+    return f"VLAN {pvid.get(porta, '?')} senza tag" + (f" e {', '.join(con_tag)} con tag" if con_tag else "")
+
+
+def differenze(vlan: dict, pvid: dict, vlan_letta: dict, pvid_letto: dict) -> list:
+    """Dove lo stato letto non e' quello atteso, su tutte le porte: [] se coincidono. Una VLAN senza porte vale come una che non c'e'."""
+    out = [f"porta {p}: PVID {pvid_letto.get(p, 'assente')} invece di {pvid.get(p, 'assente')}"
+           for p in sorted(set(pvid) | set(pvid_letto)) if pvid.get(p) != pvid_letto.get(p)]
+    for vid in sorted(set(vlan) | set(vlan_letta)):
+        for p in sorted(set(vlan.get(vid, VUOTA)["porte"]) | set(vlan_letta.get(vid, VUOTA)["porte"])):
+            atteso, letto = _voce(p, vid, vlan), _voce(p, vid, vlan_letta)
+            if atteso != letto:
+                out.append(f"porta {p}, VLAN {vid}: {letto} invece di {atteso}")
+    return out
+
+
+def _in_breve(diff: list) -> str:
+    return "; ".join(diff[:2]) + (f" (e altre {len(diff) - 2})" if len(diff) > 2 else "")
+
+
+def _attendi(vlan: dict, pvid: dict, rileggi, attesa: float) -> list | None:
+    """Rilegge finche' lo stato e' quello atteso o scade l'attesa. Ritorna le differenze dell'ultima lettura riuscita, None se non ha mai letto."""
+    diff, fine = None, time.monotonic() + attesa
+    while True:
+        try:
+            diff = differenze(vlan, pvid, *rileggi())
+        except Exception:   # noqa: BLE001 - subito dopo la modifica l'apparato puo' non rispondere: si riprova
+            pass
+        if diff == [] or time.monotonic() >= fine:
+            return diff
+        time.sleep(1)
+
+
+def scrivi_e_verifica(vlan: dict, pvid: dict, porta: int, nuovo_pvid: int, tagged: list, applica, rileggi, attesa: float = 8) -> None:
+    """Scrive le VLAN di una porta, rilegge tutto e, se il risultato non e' quello chiesto, rimette lo stato di prima. Per gli apparati senza un ripristino proprio.
+    applica(vlan_che_cambiano, pvid_che_cambiano) scrive e solleva ErroreDriver se l'apparato rifiuta; rileggi() -> (vlan, pvid).
+    Solleva ErroreDriver dicendo com'e' rimasto l'apparato."""
+    cambiate, nuovi = piano_porta(vlan, pvid, porta, nuovo_pvid, tagged)
+    if not cambiate and not nuovi:
+        return
+    errore = None
+    try:
+        applica(cambiate, nuovi)
+    except Exception as e:   # noqa: BLE001 - la risposta puo' perdersi a modifica fatta: decide la rilettura
+        errore = e
+    diff = _attendi({**vlan, **cambiate}, {**pvid, **nuovi}, rileggi, 0 if isinstance(errore, ErroreDriver) else attesa)
+    if diff == []:
+        return
+    motivo = (str(errore) if isinstance(errore, ErroreDriver) else f"{type(errore).__name__}: {errore}" if errore
+              else "l'apparato non risponde piu'" if diff is None else _in_breve(diff))[:90]
+    if diff is not None and _attendi(vlan, pvid, rileggi, 0) == []:
+        raise ErroreDriver(f"modifica non applicata, le VLAN sono quelle di prima: {motivo}")
+    try:
+        applica({v: vlan.get(v, VUOTA) for v in cambiate}, {porta: pvid[porta]} if nuovi and porta in pvid else {})
+    except Exception:   # noqa: BLE001 - anche qui conta quello che si rilegge
+        pass
+    if _attendi(vlan, pvid, rileggi, attesa) == []:
+        raise ErroreDriver(f"modifica annullata, rimesse le VLAN di prima: {motivo}")
+    raise ErroreDriver(f"RIPRISTINO NON RIUSCITO, controlla l'apparato. La porta {porta} aveva {descrivi_porta(porta, vlan, pvid)[:70]}. Motivo: {motivo}")

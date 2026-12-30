@@ -33,6 +33,7 @@ from . import certificati as cert
 from . import config
 from .mappa import costruisci as costruisci_mappa, ssid_vlan_da_uci
 from . import firmware as fw
+from . import permesso_vlan
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .dhcp import DHCP
@@ -785,6 +786,20 @@ async def api_vlan_porte(request: Request, ip: str):
     return {"info": d.get("info", {}), "porte": d.get("porte", []), "vlan": d.get("vlan", []), "vlan_per_porta": d.get("vlan_per_porta"), "scrive": bool(d.get("scrive_vlan"))}
 
 
+async def _permesso_vlan(request: Request, u: str, ip: str) -> int:
+    """Se l'AP e' in OpenWISP gli fa avere il permesso di cambiare le VLAN. Ritorna per quanti secondi vale la pena aspettarlo; 0 = si prova e basta."""
+    d = next((x for x in stato.get("openwisp") or [] if x.get("ip") == ip), None)
+    if not ctx.get("ow") or not d:
+        return 0
+    try:
+        await permesso_vlan.consegna(ctx["ow"], d["id"], ip)
+    except Exception as e:   # noqa: BLE001 - l'AP puo' avere gia' il permesso: se manca lo dice il driver
+        log.warning("permesso VLAN %s: %s", ip, e)
+        ctx["reg"].annota(utente=u, ip=ip_client(request), azione="permesso VLAN all'AP", oggetto=ip, dettagli={}, esito="errore", errore=str(e)[:300])
+        return 0
+    return permesso_vlan.ATTESA
+
+
 @app.post("/api/vlan-porte")
 async def api_vlan_porte_imposta(request: Request):
     """VLAN senza tag e con tag di una porta di un apparato gestito: la sonda la scrive e rilegge lo stato."""
@@ -809,9 +824,10 @@ async def api_vlan_porte_imposta(request: Request):
         raise HTTPException(409, "nessun accesso salvato per questo apparato")
     if _porte_file("scoperta_richiesta.json").exists() or (_json_o_none(_porte_file("scoperta_stato.json")) or {}).get("in_corso"):
         raise HTTPException(409, "la sonda e' occupata, riprova fra poco")
+    attesa = await _permesso_vlan(request, u, ip) if acc[0].get("driver") == "openwrt" else 0
     id_ = secrets.token_hex(4)
     _porte_file("scoperta_azione.json").unlink(missing_ok=True)
-    _porte_file("scoperta_richiesta.json").write_text(json.dumps({"azione": {"id": id_, "tipo": "vlan_porta", "ip": ip, "porta": porta, "pvid": pvid, "tagged": tagged}, "accessi_noti": acc}))
+    _porte_file("scoperta_richiesta.json").write_text(json.dumps({"azione": {"id": id_, "tipo": "vlan_porta", "ip": ip, "porta": porta, "pvid": pvid, "tagged": tagged, "attesa_permesso": attesa}, "accessi_noti": acc}))
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="VLAN di una porta", oggetto=f"{ip} porta {porta}", dettagli={"senza_tag": pvid, "con_tag": tagged}, esito="richiesta")
     return {"ok": True, "id": id_}
 

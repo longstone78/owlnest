@@ -271,8 +271,9 @@ document.addEventListener("click", async (ev) => {
   b.disabled = true; m.className = "msg"; m.textContent = t("Applico… la sonda ci mette qualche decina di secondi.");
   try {
     const r = await api("/api/vlan-porte", { method: "POST", body: JSON.stringify(corpo) });
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 90; i++) {   // la prima volta su un AP si aspetta anche che OpenWISP gli porti il permesso
       await new Promise((ok) => setTimeout(ok, 3000));
+      if (i === 8) m.textContent = t("Ancora in corso. La prima volta su un access point può servire qualche minuto.");
       const e = await api("/api/vlan-porte/esito");
       if (e.id === r.id) {
         m.textContent = e.ok ? t("Fatto. Lo stato qui sotto è riletto dall'apparato.") : e.errore; m.className = "msg " + (e.ok ? "ok" : "err");
@@ -958,7 +959,7 @@ $("#f-backup").onsubmit = async (ev) => {
 };
 
 document.addEventListener("click", async (ev) => {
-  const e = ev.target.closest("[data-porta],[data-vpn]");
+  const e = ev.target.closest("button[data-porta],[data-vpn]");   // solo i pulsanti: anche le righe delle VLAN per porta hanno data-porta
   if (!e) return;
   const vpn = "vpn" in e.dataset, id = vpn ? e.dataset.vpn : e.dataset.porta, op = e.dataset.op;
   if (op === "elimina" && !confirm(vpn ? `Elimino ${e.dataset.nome} dalla VPN? Non potrà più collegarsi.` : "Chiudo questa porta?")) return;
