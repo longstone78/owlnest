@@ -336,6 +336,7 @@ document.addEventListener("click", async (ev) => {   // nome solo per la vista: 
   if (nome === null) return;
   try {
     await api("/api/nome-vista", { method: "POST", body: JSON.stringify({ chiave: b.dataset.nomeVista, nome }) });
+    mappaLista = null;
     await aggiorna(); if (location.hash === "#mappa") await disegnaMappa();
     $("#dettaglio").hidden = true;
   } catch (e) { alert(e.message); }
@@ -578,8 +579,9 @@ async function disegnaMappa() {
       const cn = nodi.get(c);
       if (cn.tipo === "lan" || cn.tipo === "wifi") {
         const et = padre.get(c).porta;
-        const chiave = n.tipo === "ap" ? et || "Wi‑Fi" : et || "", kk = `${chiave}|${cn.vlan || ""}`;
-        if (!gruppi.has(kk)) gruppi.set(kk, { kind: "gruppo", tipo: n.tipo === "ap" ? "nuvola" : "porta", titolo: chiave, vlan: cn.vlan || null, items: [] });
+        const aria = n.tipo === "ap" && cn.tipo === "wifi";   // un AP può avere anche apparati attaccati con il cavo
+        const chiave = aria ? et || "Wi‑Fi" : et || "", kk = `${chiave}|${cn.vlan || ""}`;
+        if (!gruppi.has(kk)) gruppi.set(kk, { kind: "gruppo", tipo: aria ? "nuvola" : "porta", titolo: chiave, vlan: cn.vlan || null, items: [] });
         gruppi.get(kk).items.push(cn);
       } else kids.push(albero(c));
     }
@@ -609,7 +611,8 @@ async function disegnaMappa() {
   };
   const radice = albero("internet");
   colloca(radice, 0, MARG);
-  const nc = (m.non_collocati || []).map((id) => nodi.get(id)).filter(Boolean);
+  const conFigli = (id, liv) => [{ n: nodi.get(id), liv }, ...(figli.get(id) || []).flatMap((c) => conFigli(c, liv + 1))];   // un AP senza posto porta con sé i suoi client
+  const nc = (m.non_collocati || []).filter((id) => nodi.has(id)).flatMap((id) => conFigli(id, 0));
   const hAlbero = Math.max(160, alt(radice) + MARG * 2), hNc = nc.length ? CAP + nc.length * IT + PAD + MARG : 0;
   const h = hAlbero + hNc;
   const w = MARG * 2 + maxProf * COLW + GW + 20;
@@ -642,7 +645,7 @@ async function disegnaMappa() {
     svg += forma + `<text class="titolo" x="${x.x + 14}" y="${x.y + 19}">${x.tipo === "nuvola" ? "📶 " : ""}${esc(corto(x.titolo, 27))}${x.vlan ? ` <tspan class="vlan-etichetta" style="fill:hsl(${tinta(String(x.vlan))} 70% 62%)">VLAN ${x.vlan}</tspan>` : ""}${x.bande ? ` <tspan class="et">${esc(x.bande)}</tspan>` : ""}</text>`;
     x.items.forEach((n, i) => {
       const y = x.y + CAP + i * IT + 12;
-      svg += `<g ${n.mac ? `data-mac="${esc(n.mac)}" ` : ""}${n.mac || n.ip ? attrNodo(n) : ""}><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
+      svg += `<g ${n.mac ? `data-mac="${esc(n.mac)}" ` : ""}${attrNodo(n)}><title>${tip(n)}</title><text class="ico" x="${x.x + 14}" y="${y + 4}">${ICONE_MAPPA[n.icona] || ICONE_MAPPA.altro}</text>`
         + `<text x="${x.x + 34}" y="${y + 4}">${esc(corto(n.nome, ripete(n) ? 26 : 15))}</text>`
         + (!ripete(n) && (n.ruolo || n.produttore || n.mac_privato) ? `<text class="et" x="${x.x + GW - 12}" y="${y + 4}" text-anchor="end">${esc(corto(n.ruolo || n.produttore || t("MAC privato"), 14))}</text>` : "") + `</g>`;
     });
@@ -652,10 +655,10 @@ async function disegnaMappa() {
     const y0 = hAlbero - MARG / 2;
     svg += `<rect class="riquadro" x="${MARG}" y="${y0}" width="${GW + 60}" height="${CAP + nc.length * IT + PAD}" rx="10" style="stroke-dasharray:4 4"/>`
       + `<text class="titolo" x="${MARG + 14}" y="${y0 + 19}">${esc(t("Non collocati"))} <tspan class="et">${esc(t("nessuna misura"))}</tspan></text>`;
-    nc.forEach((n, i) => {
-      const y = y0 + CAP + i * IT + 12, dev = n.tipo === "lan" || n.tipo === "wifi";
-      svg += `<g ${dev ? `data-mac="${esc(n.mac)}" ` + attrNodo(n) : ""}><title>${dev ? tip(n) : esc(n.nome)}</title><text class="ico" x="${MARG + 14}" y="${y + 4}">${ICONE_MAPPA[dev ? n.icona : n.tipo] || ICONE_MAPPA.altro}</text>`
-        + `<text x="${MARG + 34}" y="${y + 4}">${esc(corto(n.nome, 34))}</text></g>`;
+    nc.forEach(({ n, liv }, i) => {
+      const y = y0 + CAP + i * IT + 12, dx = MARG + liv * 18, dev = n.tipo === "lan" || n.tipo === "wifi";
+      svg += `<g ${dev ? `data-mac="${esc(n.mac)}" ` : ""}${attrNodo(n)}><title>${dev ? tip(n) : esc(n.nome)}</title><text class="ico" x="${dx + 14}" y="${y + 4}">${ICONE_MAPPA[dev ? n.icona : n.tipo] || ICONE_MAPPA.altro}</text>`
+        + `<text x="${dx + 34}" y="${y + 4}">${esc(corto(n.nome, 34 - liv * 3))}</text></g>`;
     });
   }
   const el = $("#mappa-svg");
@@ -1363,7 +1366,7 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   const nome = b.dataset.apRinomina, etichetta = prompt("Nuovo nome per questo access point (vuoto = nome originale):", nomeAP(nome));
   if (etichetta === null) return;
-  try { await api(`/api/ap/${encodeURIComponent(nome)}/rinomina`, { method: "POST", body: JSON.stringify({ etichetta }) }); await aggiorna(); }
+  try { await api(`/api/ap/${encodeURIComponent(nome)}/rinomina`, { method: "POST", body: JSON.stringify({ etichetta }) }); mappaLista = null; await aggiorna(); }
   catch (e) { alert(e.message); }
 });
 

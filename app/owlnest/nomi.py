@@ -1,0 +1,93 @@
+"""Un solo nome per ogni apparato, uguale in tutte le pagine. Funzioni pure, senza rete.
+
+Lo stesso apparato arriva da fonti diverse (configurazione, inventario, DHCP, mappa) con chiavi diverse: MAC, IP, id del nodo.
+Qui le chiavi si raccolgono in un apparato solo e il nome si decide una volta:
+- access point: il nome scelto nella pagina Wi-Fi/AP, altrimenti quello interno;
+- tutti gli altri: nome scelto in owlnest, poi nome dato al dispositivo (OPNsense), poi nome dell'apparato.
+  Per le VM il nome visto in rete, se c'e', vale piu' di quello della VM.
+"""
+
+
+def _mac(v) -> str:
+    return (v or "").strip().lower()
+
+
+def apparati(disp: list[dict], aps: dict[str, dict], porte: dict | None, inventario: dict | None) -> dict[str, dict]:
+    """{chiave: apparato} per access point, switch, host e VM; ogni chiave (MAC, IP, id del nodo) porta allo stesso apparato.
+
+    apparato: {"tipo": "ap"|"switch"|"host"|"vm", "nome": nome interno, "chiavi": [la prima e' quella con cui si salva il nome]}
+    """
+    per_ip: dict[str, list[dict]] = {}
+    for x in disp:
+        if x.get("ip"):
+            per_ip.setdefault(x["ip"], []).append(x)
+    indice: dict[str, dict] = {}
+
+    def aggiungi(tipo: str, nome: str, macs: list[str], altre: list[str]) -> None:
+        chiavi = [k for k in dict.fromkeys([*macs, *altre]) if k and k not in indice]
+        a = {"tipo": tipo, "nome": nome, "chiavi": chiavi}
+        indice.update(dict.fromkeys(chiavi, a))
+
+    def macs_di(ip: str) -> list[str]:
+        tutti = per_ip.get(ip) or []
+        attivi = [x for x in tutti if x.get("online")]   # un vecchio dispositivo spento puo' avere avuto lo stesso indirizzo
+        scelti = attivi or tutti
+        return [_mac(scelti[0]["mac"])] if len(scelti) == 1 else []
+
+    for n, a in aps.items():
+        ip = a.get("ip") or ""
+        aggiungi("ap", n, macs_di(ip), [ip, f"ap:{n}".lower()])
+    for n, v in ((porte or {}).get("switch") or {}).items():
+        ip = v.get("ip") or ""
+        aggiungi("switch", n, macs_di(ip), [ip, f"sw:{n}".lower()])
+    hosts = (inventario or {}).get("host") or []
+    for h in hosts:
+        ip = h.get("ip") or ""
+        aggiungi("host", h["nome"], macs_di(ip), [ip, f"h:{h['id']}".lower()])
+    for h in hosts:
+        for g in h.get("guest") or []:
+            nic = g.get("nic") or [{}]
+            macs = [_mac(x.get("mac")) for x in nic]
+            if g.get("nome") in aps or any(m in indice for m in macs if m):
+                continue   # una VM che e' un access point o a sua volta un host: ha gia' il suo nome
+            aggiungi("vm", g.get("nome") or "?", macs, [f"g:{h['id']}:{g.get('id')}:{i}".lower() for i in range(len(nic))])
+    return indice
+
+
+def _nome(a: dict, di_rete: dict[str, str], nomi_ap: dict[str, str], nomi: dict[str, str], vista: dict[str, str]) -> str:
+    if a["tipo"] == "ap":
+        return nomi_ap.get(a["nome"]) or a["nome"]
+    fonti = [vista, nomi, di_rete] if a["tipo"] == "vm" else [vista, nomi]
+    return next((f[k] for f in fonti for k in a["chiavi"] if f.get(k)), a["nome"])
+
+
+def applica(disp: list[dict], indice: dict[str, dict], nomi_ap: dict[str, str], nomi: dict[str, str], vista: dict[str, str]) -> None:
+    """Mette in ogni dispositivo il nome da mostrare; quello visto in rete resta in "nome_rete"."""
+    di_rete = {x["mac"]: x["nome"] for x in disp if x["nome"] not in ("", x["mac"], x.get("produttore"))}
+    for x in disp:
+        a = indice.get(x["mac"])
+        x["nome_rete"] = x["nome"]
+        x["nome"] = _nome(a, di_rete, nomi_ap, nomi, vista) if a else vista.get(x["mac"]) or nomi.get(x["mac"]) or x["nome"]
+
+
+def applica_mappa(nodi: list[dict], disp: list[dict], indice: dict[str, dict], nomi_ap: dict[str, str], nomi: dict[str, str],
+                  vista: dict[str, str]) -> None:
+    """Stessi nomi sui nodi della mappa. disp: gia' passati da applica(). "chiave" e' cio' che /api/nome-vista riceve."""
+    per_mac = {x["mac"]: x for x in disp}
+    di_rete = {x["mac"]: x["nome_rete"] for x in disp if x["nome_rete"] not in ("", x["mac"], x.get("produttore"))}
+    for n in nodi:
+        if n["tipo"] == "internet":
+            continue
+        mac, ip = _mac(n.get("mac")), n.get("ip") or ""
+        a = indice.get(n["id"].lower()) or indice.get(mac) or (indice.get(ip) if ip else None)
+        if a:
+            n["chiave"], nome = a["chiavi"][0], _nome(a, di_rete, nomi_ap, nomi, vista)
+        else:
+            d = per_mac.get(mac)
+            if not d and not mac and ip:   # nodo noto solo per indirizzo: se un solo dispositivo ce l'ha, e' lui
+                stessi = [x for x in disp if x.get("ip") == ip]
+                d = stessi[0] if len(stessi) == 1 else None
+            n["chiave"] = d["mac"] if d else mac or ip or n["id"].lower()
+            nome = d["nome"] if d else vista.get(n["chiave"]) or n["nome"]
+        if nome != n["nome"]:
+            n["nome_originale"], n["nome"] = n["nome"], nome

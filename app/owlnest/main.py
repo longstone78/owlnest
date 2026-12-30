@@ -39,6 +39,7 @@ from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .dhcp import DHCP
 from .ipv6 import IPv6
 from . import mqtt_ha
+from . import nomi as nomi_unici
 from .diagnosi import diagnosi
 from .vlan import VLAN
 from .controllo import (NOME_ADGUARD, client_adguard, descrivi_orari, in_pausa, script_installa_ap, uguali_adguard,
@@ -375,14 +376,30 @@ async def api_stato(request: Request):
     })
 
 
+def _ap_mappa() -> dict[str, dict]:
+    return {n: {"ip": urlsplit(a.url).hostname or "", "online": bool((stato["ap"].get(n) or {}).get("online"))}
+            for n, a in (ctx.get("aps") or {}).items()}
+
+
+def _arp() -> dict[str, str]:
+    """{ip: mac} dalla tabella ARP di OPNsense: tiene tutti gli indirizzi, mentre un dispositivo ne mostra uno solo."""
+    return {r["ip"]: r["mac"].lower() for r in (stato["dispositivi_opn"] or {}).get("arp", []) if r.get("ip") and r.get("mac") and not r.get("expired")}
+
+
+def _apparati(disp: list[dict]) -> dict[str, dict]:
+    return nomi_unici.apparati(disp, _ap_mappa(), _json_o_none(_porte_file("porte.json")), _json_o_none(_porte_file("inventario.json")))
+
+
+def _nomi_scelti() -> tuple[dict, dict, dict]:
+    reg: Registro = ctx["reg"]
+    return reg.nomi_ap(), reg.nomi(), reg.nomi_vista()
+
+
 def dispositivi_correnti() -> list[dict]:
     d_opn = stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}
     clienti = [c for a in stato["ap"].values() for c in a.get("clienti", [])]
     disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
-    nomi, vista = ctx["reg"].nomi(), ctx["reg"].nomi_vista()
-    for x in disp:
-        x["nome_rete"], x["nome"] = x["nome"], vista.get(x["mac"]) or nomi.get(x["mac"]) or x["nome"]
-        x["nome_vista"] = x["mac"] in vista
+    nomi_unici.applica(disp, _apparati(disp), *_nomi_scelti())
     return sorted(disp, key=lambda x: (not x["online"], x["nome"].lower()))
 
 
@@ -625,8 +642,6 @@ async def api_porte(request: Request):
 @app.get("/api/mappa")
 async def api_mappa(request: Request):
     utente(request)
-    aps = {n: {"ip": urlsplit(a.url).hostname or "", "online": bool((stato["ap"].get(n) or {}).get("online"))}
-           for n, a in ctx["aps"].items()}
     try:
         lan = rete_lan()
     except ErroreAzione:
@@ -653,20 +668,19 @@ async def api_mappa(request: Request):
     for d in await asyncio.gather(*(dall_ap(n) for n in ctx["aps"])):
         for k, v in d.items():
             ssid_vlan.setdefault(k, v)
-    m = costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
+    disp = dispositivi_correnti()
+    m = costruisci_mappa(disp, _ap_mappa(), arp=_arp(), porte=_json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
                          riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
                          inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
-    vista = ctx["reg"].nomi_vista()
-    for n in m["nodi"]:
-        n["chiave"] = n.get("mac") or n.get("ip") or n["id"]
-        if n["chiave"] in vista:
-            n["nome_originale"], n["nome"] = n["nome"], vista[n["chiave"]]
+    nomi_unici.applica_mappa(m["nodi"], disp, _apparati(disp), *_nomi_scelti())   # dopo: la struttura usa i nomi interni
     return m
 
 
 @app.post("/api/nome-vista")
 async def api_nome_vista(request: Request):
-    """Rinomina un dispositivo solo nel pannello (vuoto = nome originale). Non scrive niente su OPNsense o sull'apparato."""
+    """Rinomina un dispositivo solo nel pannello (vuoto = nome originale). Non scrive niente su OPNsense o sull'apparato.
+
+    Un access point ha un nome solo: rinominarlo da qui equivale a "rinomina" nella pagina Wi-Fi/AP."""
     u = scrittura(request)
     dati = await request.json()
     chiave, nome = str(dati.get("chiave", "")).strip().lower(), " ".join(str(dati.get("nome", "")).split())
@@ -674,9 +688,23 @@ async def api_nome_vista(request: Request):
         raise HTTPException(400, "dispositivo non valido")
     if nome and (len(nome) > 63 or not nome.isprintable()):
         raise HTTPException(400, "Nome: fino a 63 caratteri")
-    ctx["reg"].imposta_nome_vista(chiave, nome)
-    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="nome mostrato di un dispositivo", oggetto=chiave, dettagli={"nome": nome or "(originale)"}, esito="ok")
+    reg: Registro = ctx["reg"]
+    a = _apparati(dispositivi_correnti()).get(chiave)
+    if a and a["tipo"] == "ap":
+        reg.rinomina_ap(a["nome"], valida_etichetta(nome, a["nome"], list(ctx["aps"]), reg.nomi_ap()))
+    for k in a["chiavi"] if a else [chiave]:   # un nome salvato con un'altra chiave dello stesso apparato non deve restare
+        reg.imposta_nome_vista(k, "")
+    if nome and not (a and a["tipo"] == "ap"):
+        reg.imposta_nome_vista(a["chiavi"][0] if a else chiave, nome)
+    reg.annota(utente=u, ip=ip_client(request), azione="nome mostrato di un dispositivo", oggetto=chiave, dettagli={"nome": nome or "(originale)"}, esito="ok")
     return {"ok": True}
+
+
+def _ip_o_vuoto(v) -> str:
+    try:
+        return str(ipaddress.ip_address(str(v or "")))
+    except ValueError:
+        return ""
 
 
 @app.post("/api/porte/avvia")
@@ -689,8 +717,13 @@ async def api_porte_avvia(request: Request):
         modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
     except ValueError:
         modo = "porte"
-    bersagli = [{"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti() if x["online"] and x["ip"]]
-    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo}))
+    try:
+        rete = ipaddress.ip_interface(rete_lan()).network
+        in_lan = {m: ip for ip, m in _arp().items() if ipaddress.ip_address(ip) in rete}   # chi ha piu' indirizzi si misura da quello della LAN
+    except (ErroreAzione, ValueError):
+        in_lan = {}
+    bersagli = [{"mac": x["mac"], "ip": in_lan.get(x["mac"], x["ip"]), "wifi": bool(x["wifi"])} for x in dispositivi_correnti() if x["online"] and x["ip"]]
+    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
                       oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")
     return {"ok": True, "totale": len(bersagli)}
@@ -1018,8 +1051,10 @@ async def api_eventi(request: Request):
             letti[chiave] = r.json().get("results", [])
         except httpx.HTTPError as e:
             raise HTTPException(502, f"OpenWISP non ha dato gli eventi: {type(e).__name__}") from e
-    nomi = {x["mac"]: x["nome"] for x in dispositivi_correnti()}
-    return {"eventi": eventi(letti["sessioni"], letti["notifiche"], {**nomi, **ctx["reg"].nomi()}, ctx["reg"].nomi_ap())}
+    nomi = {**ctx["reg"].nomi(), **{x["mac"]: x["nome"] for x in dispositivi_correnti()}}
+    scelti = ctx["reg"].nomi_ap()   # OpenWISP puo' conoscere l'AP con il suo MAC: si riporta al nome mostrato
+    nomi_ap = {**scelti, **{d["nome"]: scelti.get(n, n) for n, a in stato["ap"].items() for d in stato["openwisp"] if _stesso_ap(d, n, a)}}
+    return {"eventi": eventi(letti["sessioni"], letti["notifiche"], nomi, nomi_ap)}
 
 
 @app.get("/api/registro")
