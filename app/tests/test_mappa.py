@@ -210,3 +210,27 @@ def test_mappa_dalle_tabelle_di_ogni_switch():
     ignoto = next(n for n in r["nodi"] if n["id"] == "x:g:4")
     assert ignoto["vlan"] == 10 and padre(r, "x:g:4")["da"] == "sw:g"
     assert "d:aa:5" in r["non_collocati"]
+
+
+def test_router_con_un_indirizzo_per_vlan_e_apparato_in_vlan():
+    """Il router si mostra con l'indirizzo di una VLAN: senza ARP la mappa non sapeva da che parte sta, e l'AP con tutto cio' che ha dietro restava fuori."""
+    R, L = "02:00:00:00:00:99", "198.51.100.1"
+    disp = [d(R, "10.99.10.2"), d("aa:p", "198.51.100.21"), d("aa:t", "198.51.100.3"), d("aa:1", "198.51.100.31"), d("aa:h", "198.51.100.2"),
+            d("aa:o", "10.99.10.111", nome="odroid", online=False), {**d("ba:x", "10.99.10.9", online=False), "mac_privato": True}]
+    inv = {"host": [{"id": "h", "nome": "h", "ip": "198.51.100.2", "cavi": [], "guest": [
+        {"id": 1, "nome": "router", "tipo": "qemu", "stato": "running", "nic": [{"nome": "net0", "mac": R, "bridge": "b"}]}]}]}
+    porte = {"switch": {"s": {"ip": "192.0.2.5"}, "t": {"ip": "198.51.100.3"}}, "origine": [], "dispositivi": {},
+             "tabelle": {"s": {"sonda": 5, "mac": {"aa:h": 1, "aa:p": 5, "aa:t": 5, "aa:1": 2}}, "t": {"sonda": 1, "mac": {"aa:h": 1, "aa:p": 1, "aa:1": 1}}},
+             "ap": {"AP1": {"ip": "198.51.100.21", "su": ["lan1", "lan2"], "porte": {"aa:h": "lan1", "aa:1": "lan1"}}}}
+    scoperta = {"host": {"198.51.100.3": {"driver": {"dati": {"porte": [{"n": i, "nome": str(i), "su": i in (1, 4), "velocita": "", "pvid": 10 if i > 2 else 1}
+                                                                                 for i in range(1, 6)]}}}}}
+    def fai(disp):
+        return costruisci(disp, {"AP1": {"ip": "198.51.100.21", "online": True}}, porte, lan=L + "/24", inventario=inv, scoperta=scoperta,
+                          vlan=[{"tag": 10, "nome": "x", "indirizzo": "10.99.10.2/24"}], arp={L: R, "10.99.10.2": R})
+    r = fai(disp)
+    assert padre(r, "sw:s")["da"] == "h:h" and padre(r, "ap:AP1") == {"da": "sw:s", "a": "ap:AP1", "porta": "porta 5", "certo": True}
+    assert padre(r, "sw:t") == {"da": "ap:AP1", "a": "sw:t", "porta": "porta lan2 ↔ porta 1", "certo": False}
+    assert padre(r, "d:aa:o") == {"da": "sw:t", "a": "d:aa:o", "porta": "porta 4", "certo": False, "vlan": 10}   # unico apparato vero di quella VLAN
+    assert r["non_collocati"] == []
+    r = fai([*disp, d("aa:q", "10.99.10.112", online=False)])   # due candidati: non si sceglie
+    assert padre(r, "x:t:4")["da"] == "sw:t" and not any(n["id"] == "d:aa:o" for n in r["nodi"])

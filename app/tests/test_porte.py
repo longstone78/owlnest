@@ -67,3 +67,8 @@ def test_verso_del_traffico_e_tabelle():
     t = sonda.tabelle(m, ["s", "t", "muto"])
     assert t["s"] == {"sonda": 5, "mac": {"aa:1": 1, "aa:2": 5, "aa:3": 3, "aa:t": 5}}
     assert t["t"]["sonda"] == 1 and "aa:t" not in t["t"]["mac"] and t["t"]["mac"]["aa:4"] == 1 and "muto" not in t
+
+
+def test_tabelle_con_bersaglio_in_altra_vlan():
+    m = {"aa:1": {"s": (1, 2)}, "aa:v": {"s": (1, 4)}, "aa:w": {"s": (None, None)}}
+    assert sonda.tabelle(m, ["s"], {"aa:v", "aa:w"})["s"]["mac"] == {"aa:1": 2, "aa:v": 4}   # aa:w: nessun passaggio non dice dove sta

@@ -54,8 +54,10 @@ def ssid_vlan_da_uci(wireless: dict, rete: dict) -> dict[str, int]:
 
 def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: str = "OPNsense", lan: str = "",
                riconosciuti: dict | None = None, inventario: dict | None = None,
-               vlan: list[dict] | None = None, ssid_vlan: dict | None = None, scoperta: dict | None = None) -> dict:
-    """aps: {nome: {"ip": str, "online": bool}}; porte: contenuto di porte.json; inventario: inventario.json (host e ospiti)."""
+               vlan: list[dict] | None = None, ssid_vlan: dict | None = None, scoperta: dict | None = None,
+               arp: dict[str, str] | None = None) -> dict:
+    """aps: {nome: {"ip": str, "online": bool}}; porte: contenuto di porte.json; inventario: inventario.json (host e ospiti);
+    arp: {ip: mac}, tutti gli indirizzi di chi ne ha piu' di uno (un router ne ha uno per VLAN, e il suo dispositivo ne mostra uno solo)."""
     hosts = (inventario or {}).get("host") or []
     nodi = {"internet": {"id": "internet", "tipo": "internet", "nome": "Internet", "online": True}}
     if not hosts:   # senza inventario OPNsense e' una scatola sola, come prima
@@ -76,10 +78,12 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         rete = ipaddress.ip_interface(lan).network
         in_linea |= {n for n, v in switch.items() if v.get("ip") and ipaddress.ip_address(v["ip"]) not in rete}
     in_linea -= sonda_su
-    mac_lan = next((x["mac"].lower() for x in disp if lan and x.get("ip") == lan.split("/")[0]), "")   # il router, dal lato della LAN
+    mac_dev = {x["mac"].lower(): x for x in disp}
+    ip_dev = {**{ip: mac_dev[m.lower()] for ip, m in (arp or {}).items() if m.lower() in mac_dev}, **{x["ip"]: x for x in disp if x.get("ip")}}
+    mac_lan = (ip_dev.get(lan.split("/")[0]) or {}).get("mac", "").lower() if lan else ""   # il router, dal lato della LAN
     ospite_router = next((h for h in hosts for g in h.get("guest") or [] for c in g.get("nic") or [] if mac_lan and (c.get("mac") or "").lower() == mac_lan), None)
     # il router puo' essere una VM: allora sta sulla stessa porta del suo host e delle altre VM dell'host
-    col_router = [mac_lan, *(x["mac"].lower() for x in disp if ospite_router and x.get("ip") and x["ip"] == ospite_router.get("ip")),
+    col_router = [mac_lan, *(x["mac"].lower() for ip, x in ip_dev.items() if ospite_router and ip == ospite_router.get("ip")),
                   *((c.get("mac") or "").lower() for g in (ospite_router or {}).get("guest") or [] for c in g.get("nic") or [])]
 
     def verso_router(t: dict, dubbi: dict | None = None):
@@ -114,8 +118,6 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             if porte_su:   # senza una misura lo switch resta tra i "non collocati": niente linea inventata
                 arco("opn", f"sw:{n}", " · ".join(porte_su), True)
 
-    mac_dev = {x["mac"].lower(): x for x in disp}
-    ip_dev = {x["ip"]: x for x in disp if x.get("ip")}
     rc_di = lambda mac: ((riconosciuti or {}).get("dispositivi") or {}).get(mac) or {}
 
     # --- scoperta: tabelle MAC lette dagli switch (SNMP o SSH): dicono con certezza su quale porta sta un MAC ---
@@ -388,6 +390,22 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         for x in porte_drv:   # un cavo collegato e nessun apparato riconosciuto (es. sta in una VLAN che la sonda non raggiunge): si mostra e si puo' rinominare
             if x["su"] and x["n"] not in usate and str(x["n"]) != porta_su.get(sid) and sid in porta_su:
                 v_porta = x.get("pvid") if x.get("pvid") not in (None, 1) else None
+                # chi puo' essere: un solo apparato vero (ne' VM ne' MAC casuale) visto in quella VLAN e senza un posto
+                rete_v = next((r for t, r in reti_vlan if t == v_porta), None)
+                chi = [y for y in disp if rete_v and y.get("ip") and ipaddress.ip_address(y["ip"]) in rete_v and not y.get("wifi") and not y.get("mac_privato")
+                       and y["mac"].lower() not in mac_ospiti and y["mac"].lower() not in mac_host and y["mac"].lower() != mac_lan and y["ip"] not in ip_ap
+                       and not any(a["a"] == f"d:{y['mac']}" for a in archi)]
+                if len(chi) == 1 and sum(z.get("pvid") == v_porta and z["su"] and z["n"] not in usate for z in porte_drv) == 1:
+                    y = chi[0]
+                    nid = f"d:{y['mac']}"
+                    if nid not in nodi:
+                        nascosti -= 1
+                    nodi[nid] = {"id": nid, "tipo": "lan", "nome": y["nome"], "ip": y["ip"], "mac": y["mac"], "online": bool(y["online"]), "produttore": y.get("produttore") or "",
+                                 "mac_privato": False, "icona": ICONA_RUOLO.get(rc_di(y["mac"]).get("ruolo")) or tipo_dispositivo(y["nome"], y.get("produttore") or "", False),
+                                 "os": rc_di(y["mac"]).get("os") or "", "ruolo": rc_di(y["mac"]).get("ruolo") or "", "fonti": y.get("fonti") or [], "rete": y.get("rete") or "",
+                                 "ssid": "", "banda": "", "segnale": None, "vlan": v_porta}
+                    archi.append({"da": sid, "a": nid, "porta": f"porta {x['n']}", "certo": False, "vlan": v_porta})
+                    continue
                 nid = f"x:{sid[3:]}:{x['n']}"
                 nodi[nid] = {"id": nid, "tipo": "lan", "nome": "Apparato sconosciuto", "ip": "", "mac": "", "online": True, "produttore": "", "mac_privato": False,
                              "icona": "altro", "os": "", "ruolo": "", "fonti": [], "rete": "", "ssid": "", "banda": "", "segnale": None, "vlan": v_porta}

@@ -380,6 +380,11 @@ def _ap_mappa() -> dict[str, dict]:
             for n, a in (ctx.get("aps") or {}).items()}
 
 
+def _arp() -> dict[str, str]:
+    """{ip: mac} dalla tabella ARP di OPNsense: tiene tutti gli indirizzi, mentre un dispositivo ne mostra uno solo."""
+    return {r["ip"]: r["mac"].lower() for r in (stato["dispositivi_opn"] or {}).get("arp", []) if r.get("ip") and r.get("mac") and not r.get("expired")}
+
+
 def _apparati(disp: list[dict]) -> dict[str, dict]:
     return nomi_unici.apparati(disp, _ap_mappa(), _json_o_none(_porte_file("porte.json")), _json_o_none(_porte_file("inventario.json")))
 
@@ -663,7 +668,7 @@ async def api_mappa(request: Request):
         for k, v in d.items():
             ssid_vlan.setdefault(k, v)
     disp = dispositivi_correnti()
-    m = costruisci_mappa(disp, _ap_mappa(), _json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
+    m = costruisci_mappa(disp, _ap_mappa(), arp=_arp(), porte=_json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
                          riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
                          inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
     nomi_unici.applica_mappa(m["nodi"], disp, _apparati(disp), *_nomi_scelti())   # dopo: la struttura usa i nomi interni
@@ -711,7 +716,12 @@ async def api_porte_avvia(request: Request):
         modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
     except ValueError:
         modo = "porte"
-    bersagli = [{"mac": x["mac"], "ip": x["ip"], "wifi": bool(x["wifi"])} for x in dispositivi_correnti() if x["online"] and x["ip"]]
+    try:
+        rete = ipaddress.ip_interface(rete_lan()).network
+        in_lan = {m: ip for ip, m in _arp().items() if ipaddress.ip_address(ip) in rete}   # chi ha piu' indirizzi si misura da quello della LAN
+    except (ErroreAzione, ValueError):
+        in_lan = {}
+    bersagli = [{"mac": x["mac"], "ip": in_lan.get(x["mac"], x["ip"]), "wifi": bool(x["wifi"])} for x in dispositivi_correnti() if x["online"] and x["ip"]]
     _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
                       oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")

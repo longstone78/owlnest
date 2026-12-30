@@ -180,11 +180,12 @@ def dubbi(passaggi: dict, tab: dict) -> dict:
     return out
 
 
-def tabelle(misure: dict, nomi: list) -> dict:
+def tabelle(misure: dict, nomi: list, remoti: set = frozenset()) -> dict:
     """{switch: {"sonda": porta, "mac": {mac: porta}}}, come la tabella MAC di uno switch gestito.
 
     misure: {mac: {switch: (porta di entrata o None, porta di uscita o None)}}. Uno switch che non vede passare il traffico
-    ha il bersaglio dalla stessa parte della sonda; se il traffico entra e non esce, il bersaglio e' lo switch stesso."""
+    ha il bersaglio dalla stessa parte della sonda; se il traffico entra e non esce, il bersaglio e' lo switch stesso.
+    remoti: bersagli oltre un router (altre VLAN): il traffico passa dal router, quindi "non e' passato niente" non dice dove stanno."""
     out = {}
     for n in nomi:
         entrate = [m[n][0] for m in misure.values() if n in m and m[n][0] is not None]
@@ -197,7 +198,8 @@ def tabelle(misure: dict, nomi: list) -> dict:
                 continue
             entra, esce = m[n]
             if entra is None and esce is None:
-                mac[t] = sonda
+                if t not in remoti:
+                    mac[t] = sonda
             elif entra == sonda and esce is not None:
                 mac[t] = esce
         out[n] = {"sonda": sonda, "mac": mac}
@@ -222,7 +224,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
             return {n: f() for n, (f, _, _) in sorgenti.items()}
         t0 = time.time(); a = foto(); time.sleep(4); b = foto(); riposo = time.time() - t0
         fondo = {n: {p: tuple(max(0, y - x) / riposo for x, y in zip(a[n].get(p, v), v)) for p, v in b[n].items()} for n in b}   # unita' al secondo
-        risultati, misure, grezzi = {}, {}, {}
+        risultati, misure, grezzi, remoti = {}, {}, {}, set()
         noti = {t["ip"] for t in bersagli}
         # gli switch stessi: servono a sapere da quale loro porta si arriva alla sonda
         tutti = bersagli + [{"mac": f"switch:{n}", "ip": ip} for n, ip in ip_sw.items() if ip and ip not in noti]
@@ -230,7 +232,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
             avanzamento(i, len(tutti), t.get("ip"))
             ip, locale = t["ip"], in_rete(t["ip"])
             speciale = t["mac"] == "internet" or t["mac"].startswith("switch:")
-            if (not locale and not speciale) or not risponde(ip):
+            if not risponde(ip):
                 risultati[t["mac"]] = {"visto": False, "porte": []}
                 continue
             passaggi: dict = {}
@@ -246,6 +248,11 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
                 if all(n in passaggi and len(passaggi[n][0]) <= 1 and len(passaggi[n][1]) <= 1 for n in sorgenti):
                     break
             netti = {n: tuple(next(iter(x), None) for x in m) for n, m in passaggi.items() if max(map(len, m)) <= 1}
+            if not locale and not speciale:   # altra VLAN: vale solo per gli switch attraversati in un verso solo
+                remoti.add(t["mac"])
+                misure[t["mac"]] = netti
+                risultati[t["mac"]] = {"visto": False, "porte": []}
+                continue
             if t["mac"].startswith("switch:") or locale:
                 misure[t["mac"]], grezzi[t["mac"]] = netti, passaggi
             if not t["mac"].startswith("switch:"):
@@ -253,7 +260,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
             if t["mac"] == "internet":
                 risultati["internet"]["uscite"] = {n: m[1] for n, m in netti.items() if m[1] is not None}
                 misure["switch:internet"] = {n: m for n, m in netti.items() if m[0] is not None}
-        tab = {n: {**v, "mac": {m: p for m, p in v["mac"].items() if ":" in m and not m.startswith("switch:")}} for n, v in tabelle(misure, list(sorgenti)).items()}
+        tab = {n: {**v, "mac": {m: p for m, p in v["mac"].items() if ":" in m and not m.startswith("switch:")}} for n, v in tabelle(misure, list(sorgenti), remoti).items()}
         for n, v in dubbi(grezzi, tab).items():
             tab[n]["dubbi"] = v
         return {"switch": {n: {"unita": u, "ip": ip_sw.get(n, "")} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati, "tabelle": tab}
