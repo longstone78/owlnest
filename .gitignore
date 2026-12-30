@@ -16,3 +16,6 @@ __pycache__/
 .pytest_cache/
 *.pyc
 .venv/
+
+# graphify: generated knowledge graph
+graphify-out/
