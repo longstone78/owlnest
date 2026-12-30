@@ -210,7 +210,7 @@ def porta_mossa(prove: list, atteso: float) -> str:
 
 
 def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_conto, attesa=time.sleep) -> dict:
-    """{nome AP: {"ip", "porte": {mac: porta}}} per gli access point con almeno due cavi collegati."""
+    """{nome AP: {"ip", "su": [porte con un cavo], "porte": {mac: porta}}} per gli access point con almeno due cavi collegati."""
     from drivers.openwrt import _entra, _ubus_di
     out = {}
     for a in ap:
@@ -222,7 +222,8 @@ def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_co
                         if v.get("devtype") in ("dsa", "ethernet") and v.get("carrier") and v.get("statistics")}
             stato_dev = ubus(sid, "network.device", "status")
             membri = {k for k in (stato_dev.get("br-lan") or {}).get("bridge-members") or [] if (stato_dev.get(k) or {}).get("devtype") in ("dsa", "ethernet")}
-            if len([k for k in membri if stato_dev[k].get("carrier")]) < 2:
+            su = sorted(k for k in membri if stato_dev[k].get("carrier"))
+            if len(su) < 2:
                 continue   # un cavo solo: e' quello verso la rete, dietro non c'e' niente
             foto = lambda: {k: v for k, v in entrati().items() if k in membri}
             t0 = time.time(); f0 = foto(); attesa(3); f1 = foto(); riposo = max(time.time() - t0, 0.001)
@@ -243,7 +244,7 @@ def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_co
                     if p := porta_mossa(prove, quanti * DIM):
                         porte[t["mac"]] = p
                         break
-            out[a["nome"]] = {"ip": a["ip"], "porte": porte}
+            out[a["nome"]] = {"ip": a["ip"], "su": su, "porte": porte}
         except Exception as e:   # un access point che non risponde non deve fermare la ricerca
             print(f"access point {a.get('nome')}: {type(e).__name__}: {e}", file=sys.stderr)
     return out

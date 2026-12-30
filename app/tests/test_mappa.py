@@ -160,3 +160,28 @@ def test_ap_dal_lato_della_sonda_sta_dietro_la_sua_porta():
         if v["porte"]:
             v["porte"].append(["s", 1])
     assert "ap:AP9" in costruisci(disp, aps, porte, inventario=INV)["non_collocati"]
+
+
+def test_ap_usato_come_switch():
+    visti = {m: {"visto": True, "porte": [["s", 5], ["s", q]], "foglia": [["s", q]]} for m, q in (("a", 1), ("b", 2), ("c", 3), ("e", 4))}
+    fermo = {"visto": True, "porte": [], "foglia": []}
+    porte = {"switch": {"s": {"ip": "198.51.100.10"}, "t": {"ip": "198.51.100.11"}}, "origine": [["s", 5]],
+             "dispositivi": {**visti, "p": fermo, "q": fermo, "h": fermo, "f": fermo},
+             "ap": {"AP8": {"ip": "198.51.100.21", "su": ["lan1", "lan2", "lan3", "lan4"],
+                            "porte": {"a": "lan1", "b": "lan1", "c": "lan1", "q": "lan4", "h": "lan3", "f": "lan4"}}}}
+    aps = {"AP8": {"ip": "198.51.100.21", "online": True}, "AP9": {"ip": "198.51.100.22", "online": True}}
+    inv = {"host": [{"id": "hh", "nome": "hh", "ip": "198.51.100.23", "guest": [], "cavi": [{"nic": "e0", "switch": "s", "porta": 4}]},
+                    {"id": "mm", "nome": "mm", "ip": "198.51.100.26", "guest": [], "ospitato_da": "", "cavi": [{"nic": "e0", "switch": "s", "porta": 1}, {"nic": "e1", "switch": "z", "porta": None}]}]}
+    porte["switch"]["z"] = {"ip": "203.0.113.81"}
+    porte["dispositivi"]["internet"] = {"visto": True, "porte": [["z", 5], ["s", 5]], "foglia": []}
+    disp = [d("p", "198.51.100.21"), d("q", "198.51.100.22"), d("h", "198.51.100.23"), d("f", "198.51.100.24"), d("a", "198.51.100.25"),
+            d("w", "198.51.100.40", wifi={"ap": "AP9", "ssid": "casa"})]
+    r = costruisci(disp, aps, porte, inventario=inv)
+    assert padre(r, "ap:AP8")["da"] == "sw:s"
+    assert padre(r, "ap:AP9") == {"da": "ap:AP8", "a": "ap:AP9", "porta": "porta lan4", "certo": True}
+    assert padre(r, "h:hh") == {"da": "ap:AP8", "a": "h:hh", "porta": "porta lan3", "certo": True}   # misurato: vale piu' del cavo dichiarato
+    assert padre(r, "d:f")["da"] == "ap:AP8" and padre(r, "d:w")["da"] == "ap:AP9"
+    assert padre(r, "d:a") == {"da": "sw:s", "a": "d:a", "porta": "porta 1", "certo": True}          # dalla parte del router: resta sullo switch
+    assert padre(r, "sw:t") == {"da": "ap:AP8", "a": "sw:t", "porta": "porta lan2", "certo": False}  # per esclusione
+    porte["ap"]["AP8"]["su"].append("lan5")                                                             # due porte libere: non si sceglie
+    assert "sw:t" in costruisci(disp, aps, porte, inventario=inv)["non_collocati"]

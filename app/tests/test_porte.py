@@ -32,3 +32,27 @@ def test_leggi_nmap():
     assert r["203.0.113.5"]["os"] == "Ubuntu Linux" and r["203.0.113.5"]["ruolo"] == "Hypervisor Proxmox VE"
     assert [x["porta"] for x in r["203.0.113.5"]["servizi"]] == [22, 3128]
     assert r["203.0.113.6"]["os"] == "Apple macOS 14" and r["203.0.113.6"]["ruolo"] == "Mac (macOS)"
+
+
+def test_porte_degli_ap(monkeypatch):
+    """L'AP conta solo cio' che arriva a lui: si muove la porta da cui entra la risposta del bersaglio."""
+    import sys
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "tools"))
+    from drivers import openwrt
+    dove, cont = {"198.51.100.5": "lan1", "198.51.100.6": "lan2"}, {"lan1": 0, "lan2": 0, "lan3": 0}
+
+    def ubus(sid, ogg, metodo, args=None):
+        dev = {k: {"devtype": "dsa", "carrier": k != "lan3", "statistics": {"rx_bytes": v}} for k, v in cont.items()}
+        return {**dev, "br-lan": {"bridge-members": ["lan1", "lan2", "lan3"]}}
+
+    def manda(mitt, dest, quanti, pausa):
+        if dest in dove:
+            cont[dove[dest]] += quanti * 1400
+    monkeypatch.setattr(openwrt, "_ubus_di", lambda ip: ubus)
+    monkeypatch.setattr(openwrt, "_entra", lambda u, c: "s")
+    b = [{"mac": f"m{i}", "ip": f"198.51.100.{i}"} for i in (5, 6, 7, 9)]
+    r = sonda.porte_ap([{"nome": "A", "ip": "198.51.100.9"}], b, {}, lambda *a: None, manda, lambda s: None)
+    assert r == {"A": {"ip": "198.51.100.9", "su": ["lan1", "lan2"], "porte": {"m5": "lan1", "m6": "lan2"}}}
+    dove["198.51.100.7"] = "lan2"; cont.pop("lan1")
+    assert sonda.porte_ap([{"nome": "A", "ip": "198.51.100.9"}], b, {}, lambda *a: None, manda, lambda s: None) == {}   # un cavo solo
+    assert sonda.porta_mossa([{"a": 100, "b": 90}, {"a": 95, "b": 2}], 100) == "a" and sonda.porta_mossa([{"a": 100, "b": 90}] * 2, 100) == ""

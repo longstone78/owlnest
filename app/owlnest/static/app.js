@@ -578,8 +578,9 @@ async function disegnaMappa() {
       const cn = nodi.get(c);
       if (cn.tipo === "lan" || cn.tipo === "wifi") {
         const et = padre.get(c).porta;
-        const chiave = n.tipo === "ap" ? et || "Wi‑Fi" : et || "", kk = `${chiave}|${cn.vlan || ""}`;
-        if (!gruppi.has(kk)) gruppi.set(kk, { kind: "gruppo", tipo: n.tipo === "ap" ? "nuvola" : "porta", titolo: chiave, vlan: cn.vlan || null, items: [] });
+        const aria = n.tipo === "ap" && cn.tipo === "wifi";   // un AP può avere anche apparati attaccati con il cavo
+        const chiave = aria ? et || "Wi‑Fi" : et || "", kk = `${chiave}|${cn.vlan || ""}`;
+        if (!gruppi.has(kk)) gruppi.set(kk, { kind: "gruppo", tipo: aria ? "nuvola" : "porta", titolo: chiave, vlan: cn.vlan || null, items: [] });
         gruppi.get(kk).items.push(cn);
       } else kids.push(albero(c));
     }
