@@ -15,6 +15,8 @@ Treat the machine that runs it, and its `.env`, like the router itself.
 - The "Add an access point" script contains the OpenWISP shared secret and the AP user password. It is valid for
   30 minutes, once, and its first download is not TLS-verified (the AP does not know the CA yet; the SHA-256 in
   the command protects its integrity, not its secrecy).
+- The optional probe (`tools/installa_sonda.sh`) runs as root on the Docker host and uses the saved device logins. Its
+  drivers do not verify device certificates. See [docs/network-map.md](docs/network-map.md#5-where-the-logins-are).
 - The AdGuard Home API is plain HTTP.
 
 ## Reporting a vulnerability

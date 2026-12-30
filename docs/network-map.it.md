@@ -1,0 +1,192 @@
+# Mappa della rete, scoperta e driver degli apparati
+
+[English](network-map.md) · Italiano
+
+La pagina *Mappa della rete* disegna com'è collegata la rete. Funziona anche senza altre installazioni, ma solo con
+quello che owlnest sa già (OPNsense e access point). Porte degli switch, riconoscimento dei dispositivi, scoperta e
+accessi agli apparati richiedono la **sonda**: due piccoli servizi che girano sull'host Docker, fuori dal container.
+
+Che cosa è stato provato su apparati veri, e che cosa no, è scritto [in fondo](#che-cosa-è-stato-provato).
+
+## 1. Installare la sonda
+
+Serve un host Linux con systemd, nella stessa LAN dei dispositivi. La sonda gira come root (lo richiedono ARP, LLDP,
+`nmap -O` e `ping -f`) e usa solo la libreria standard di Python.
+
+Dalla cartella di owlnest sull'host Docker, dopo `docker compose up -d`:
+
+```bash
+sudo tools/installa_sonda.sh "$PWD"
+systemctl status owlnest-sonda.path owlnest-scoperta.path   # entrambi "active (waiting)"
+```
+
+- Passa sempre il percorso **assoluto** della cartella che contiene `.env` e `data/`. Senza, lo script usa
+  `/opt/owlnest`. Se sposti la cartella, rilancialo.
+- Lo script installa `nmap` e `traceroute` con `apt-get`, se mancano. Su una distribuzione senza `apt` installali prima.
+  Servono anche `python3`, `ping`, `ip` e, per gli accessi SSH, il client `ssh`.
+- Non gira niente finché non premi un pulsante: owlnest scrive una richiesta in `data/`, systemd vede il file e avvia
+  la sonda, la sonda scrive il risultato in `data/`.
+
+| Servizio | Esegue | Usato da |
+|---|---|---|
+| `owlnest-sonda` | `tools/sonda_porte.py` | *Ricostruisci la mappa*, *Cerca le porte*, *Riconosci i dispositivi* |
+| `owlnest-scoperta` | `tools/scoperta.py` | *Scopri la rete*, *Analizza*, *Salva e prova*, VLAN delle porte |
+
+Installa la sonda **prima** di usare questi pulsanti. Senza, la richiesta resta in `data/` e la pagina continua ad
+aspettare; una richiesta di scoperta contiene anche gli accessi che owlnest conosce, e solo la sonda la cancella.
+
+Se qualcosa non parte: `journalctl -u owlnest-sonda -u owlnest-scoperta`.
+
+Per togliere la sonda:
+
+```bash
+sudo systemctl disable --now owlnest-sonda.path owlnest-scoperta.path
+sudo rm /etc/systemd/system/owlnest-sonda.* /etc/systemd/system/owlnest-scoperta.*
+sudo systemctl daemon-reload
+```
+
+## 2. Leggere la mappa
+
+- **Linea continua**: misurata (traffico visto su quella porta dello switch, tabella MAC di uno switch, associazione
+  Wi‑Fi) oppure presa dall'inventario degli host, compresi i cavi che dichiari lì.
+- **Linea tratteggiata**: dedotta. Compare attorno a uno switch che sta tra Internet e il router.
+- **Linea punteggiata colorata**: il dispositivo è su una VLAN; colore e numero dicono quale.
+- **Riquadro**: dispositivi sulla stessa porta di uno switch. **Nuvola**: dispositivi sulla stessa rete Wi‑Fi di un
+  access point.
+- **Non collocati**: owlnest non ha una misura, quindi non disegna nessuna linea.
+
+I dispositivi non attivi non sono disegnati. Clicca un dispositivo in un riquadro o in una nuvola per aprire la sua
+scheda. I simboli di switch, access point e host non aprono una scheda: cercali in *Rete domestica*.
+
+### Porte degli switch
+
+*Ricostruisci la mappa* legge i contatori delle porte degli switch, manda una raffica di ping a ogni dispositivo attivo
+e guarda quali porte si sono mosse. Serve per gli switch di casa che non espongono la tabella MAC. Dura circa 5 secondi
+per dispositivo e la rete può rallentare; una raffica va anche a `1.1.1.1`, per trovare gli switch sulla strada verso
+Internet.
+
+Sono supportate solo due famiglie:
+
+- **Zyxel XGS1250 e simili**, un solo switch: metti indirizzo e password in `.env`, senza apici, poi lancia
+  `docker compose up -d`.
+
+  ```
+  SWITCH_ZYXEL_URL=http://192.0.2.2
+  SWITCH_ZYXEL_PASSWORD=...
+  ```
+- **Netgear Plus (GS105E e simili)**: trovati in broadcast, per la lettura non serve la password. Devono stare nella
+  stessa LAN della sonda.
+
+Devono rispondere almeno quattro dispositivi, altrimenti owlnest non capisce su quale porta sta la sonda stessa.
+
+### Riconoscere i dispositivi
+
+*Riconosci i dispositivi* li scansiona con nmap e aggiunge alla scheda sistema, ruolo, servizi aperti e link alle
+interfacce web. I telefoni spesso non hanno porte aperte, quindi per loro non trova niente.
+
+### Macchine virtuali e cavi (facoltativo)
+
+`tools/inventario.py` gira come root su un nodo Proxmox, legge tutto il cluster con `pvesh` e scrive quale host ospita
+quale macchina. I cavi che nessun software può leggere si dichiarano a mano con `--cavo host.nic=switch:porta`, usando
+il nome dello switch che compare sulla mappa.
+
+```bash
+python3 inventario.py --cavo nodo1.nic0=switch1:1 | ssh root@192.0.2.10 'cat > /opt/owlnest/data/inventario.json'
+```
+
+`--linux` aggiunge un host KVM che non è Proxmox: vedi l'intestazione dello script. L'inventario è una fotografia:
+rilancialo dopo una modifica.
+
+## 3. Scoprire la rete
+
+*Scopri la rete* cerca ogni dispositivo nelle reti della macchina su cui gira la sonda, a blocchi di /24. Può durare da
+qualche minuto a ore. Dopo 3 ore non comincia altri blocchi di scansione, ma completa le fasi rimaste.
+
+1. host: ARP, ICMP e TCP (nmap)
+2. annunci: mDNS, SSDP/UPnP, LLDP e CDP
+3. servizi, sistema operativo e titoli delle pagine web
+4. SNMP v2c, provando le community `public` e `private`: porte, VLAN, tabella MAC, vicini LLDP
+5. traceroute
+6. accessi: quelli che owlnest ha già e quelli che hai salvato
+
+Una tabella MAC letta via SNMP o SSH colloca i dispositivi sulla mappa senza le raffiche di ping. I pacchetti LLDP e CDP
+ascoltati direttamente e il risultato del traceroute sono salvati in `data/scoperta.json`, ma non ancora disegnati.
+
+Gli apparati di rete trovati ma non letti compaiono in **Dispositivi da analizzare**. Inserisci un accesso SSH, un
+accesso web o una community SNMP e premi *Analizza*. Via SSH owlnest lancia solo comandi di lettura.
+
+## 4. Driver degli apparati
+
+Un driver sa entrare in un tipo di apparato e leggerne porte e VLAN.
+
+| Driver | Apparati | Accesso | Legge | Cambia le VLAN delle porte |
+|---|---|---|---|---|
+| `zyxel-xgs` | Zyxel XGS1250 e simili (web) | password | modello, firmware, porte, VLAN, PVID | sì |
+| `netgear-plus` | Netgear Plus (NSDP, solo nella stessa LAN) | nessuno per leggere, password per scrivere | modello, firmware, porte, VLAN, PVID | sì, fino a 8 porte, se 802.1Q è già acceso |
+| `openwrt` | OpenWrt (ubus) | utente e password | modello, firmware, porte, VLAN, PVID | sì, tranne se le VLAN sono fatte con sottointerfacce come `lan1.10` |
+| `opnsense` | OPNsense (API) | chiave e segreto API | versione, interfacce, VLAN, ARP | no |
+
+OPNsense e access point usano gli accessi già presenti in `.env`. Per leggere le VLAN, l'utente API di OPNsense deve
+avere i privilegi VLAN indicati in [opnsense.md](opnsense.md) (in inglese).
+
+### Aggiungere un accesso
+
+Apri la scheda del dispositivo, compila *Accesso al dispositivo* e premi *Salva e prova*. *Riconosci da solo* funziona
+solo per gli apparati già riconosciuti dalla scoperta; negli altri casi scegli il tipo.
+
+L'accesso è salvato in `.env` come `ACCESSO_<n>_*`, quindi l'utente del container (uid 10001) deve poter scrivere quel
+file:
+
+```bash
+sudo chown 10001 .env && sudo chmod 600 .env
+```
+
+Da quel momento lancia `docker compose` con `sudo`, perché il tuo utente non può più leggere `.env`. In alternativa
+lascia il proprietario com'è e aggiungi a mano le righe `ACCESSO_*`: vedi la fine di `.env.example`. Per eliminare un
+accesso, togli le sue righe.
+
+### Cambiare le VLAN di una porta
+
+Il riquadro *VLAN delle porte* nella scheda mostra la VLAN senza tag e quelle con tag di ogni porta.
+
+> **Attenzione.** Una VLAN sbagliata sulla porta da cui gestisci l'apparato ti taglia fuori. Prova prima una porta
+> senza cavo, e tieni pronta un'altra strada per entrare.
+
+- **Zyxel e Netgear non hanno un ripristino automatico.** Annota i valori prima di cambiarli.
+- **OpenWrt** annulla da solo la modifica dopo 30 secondi se owlnest non la conferma. L'utente creato per owlnest sugli
+  access point non può scrivere la configurazione di rete: salva nella scheda un accesso che possa farlo (per esempio
+  `root`).
+- Dopo la modifica owlnest controlla la VLAN senza tag. Quelle con tag controllale tu nel riquadro, che viene riletto
+  dall'apparato.
+
+### Scrivere un driver
+
+Un file `.py` in `tools/drivers/` con un `MANIFEST` e una funzione `leggi(ip, cred)`. Il formato è descritto in
+[tools/drivers/LEGGIMI.md](../tools/drivers/LEGGIMI.md). Per poterlo scegliere a mano nella scheda, aggiungi anche il
+suo nome a `DRIVER_NOMI` in `app/owlnest/main.py`. Un driver gira come root: leggilo prima di installarlo.
+
+## 5. Dove stanno gli accessi
+
+- `.env`: `SWITCH_*` e gli accessi salvati dalla scheda del dispositivo.
+- `data/credenziali.json` (permessi 600): gli accessi inseriti in *Dispositivi da analizzare*. Si eliminano dalla pagina.
+- `data/scoperta_richiesta.json`: una copia degli accessi noti, da quando premi il pulsante a quando la sonda la legge.
+- `data/scoperta.json`: niente password, ma contiene le community SNMP che hanno funzionato.
+
+La pagina non mostra più una password salvata. Lascia leggere `data/` solo a chi amministra l'host.
+I driver non verificano il certificato dell'apparato, e quello OpenWrt ripiega su HTTP in chiaro se HTTPS non risponde:
+usali solo in una LAN di cui ti fidi.
+
+## Che cosa è stato provato
+
+| Funzione | Apparati veri | Note |
+|---|---|---|
+| Ricerca delle porte degli switch | sì | Zyxel XGS1250-12, Netgear GS105E |
+| Riconoscimento dei dispositivi | sì | circa 20 dispositivi |
+| Scoperta di host e servizi | sì | una rete domestica, circa 20 dispositivi; **non provata** su reti grandi |
+| Tabelle MAC e vicini LLDP degli switch via SNMP | **no** | solo con un agente SNMP simulato |
+| Analisi via SSH | **no** | è provata solo la lettura di output di esempio |
+| Lettura con i quattro driver | sì | Zyxel XGS1250-12, Netgear GS105E, OPNsense 26.7, OpenWrt 25.12 |
+| Modifica delle VLAN delle porte, Netgear | una volta | GS105E, una porta senza cavo |
+| Modifica delle VLAN delle porte, Zyxel | **non confermata** | nell'unico tentativo la nuova VLAN non risultava alla rilettura |
+| Modifica delle VLAN delle porte, OpenWrt | **no** | mai eseguita su un access point vero |
+| Installazione della sonda senza `apt` | **no** | |
