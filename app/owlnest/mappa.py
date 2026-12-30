@@ -216,7 +216,7 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             arco(hid, gid, "Docker · rete interna", True)
     # cavi dichiarati: l'host con un cavo verso lo switch in linea sta a monte, gli altri stanno sotto il loro switch
     for h in hosts:
-        hid, lan_cavi, monte = f"h:{h['id']}", [], False
+        hid, lan_cavi, monte = f"h:{h['id']}", [], h is ospite_router   # chi fa girare il router sta a monte della LAN anche senza uno switch in linea
         if (s := sotto((ip_dev.get(h.get("ip")) or {}).get("mac", ""))) and not h.get("ospitato_da"):   # la misura vale piu' del cavo dichiarato
             arco(s[0], hid, f"porta {s[1]}", s[2])
             continue

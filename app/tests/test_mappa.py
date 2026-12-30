@@ -234,3 +234,16 @@ def test_router_con_un_indirizzo_per_vlan_e_apparato_in_vlan():
     assert r["non_collocati"] == []
     r = fai([*disp, d("aa:q", "10.99.10.112", online=False)])   # due candidati: non si sceglie
     assert padre(r, "x:t:4")["da"] == "sw:t" and not any(n["id"] == "d:aa:o" for n in r["nodi"])
+
+
+def test_tolto_lo_switch_in_linea_la_mappa_parte_ancora_da_internet():
+    """Il cavo dichiarato dell'host del router resta verso lo switch di casa: non deve metterlo sotto quello switch, che sta a sua volta sotto l'host."""
+    R = "02:00:00:00:00:99"
+    disp = [d(R, "198.51.100.1"), d("aa:h", "198.51.100.2"), d("aa:1", "198.51.100.31")]
+    inv = {"host": [{"id": "h", "nome": "h", "ip": "198.51.100.2", "cavi": [{"nic": "n0", "switch": "s", "porta": 1}, {"nic": "n1", "switch": "tolto", "porta": None}],
+                     "guest": [{"id": 1, "nome": "router", "tipo": "qemu", "stato": "running", "nic": [{"nome": "net0", "mac": R, "bridge": "b"}]}]}]}
+    porte = {"switch": {"s": {"ip": "192.0.2.5"}}, "origine": [], "dispositivi": {}, "tabelle": {"s": {"sonda": 5, "mac": {R: 1, "aa:h": 1, "aa:1": 2}}}}
+    r = costruisci(disp, {}, porte, lan="198.51.100.1/24", inventario=inv)
+    assert padre(r, "h:h") == {"da": "internet", "a": "h:h", "porta": "", "certo": False}
+    assert padre(r, "sw:s") == {"da": "h:h", "a": "sw:s", "porta": "n0 ↔ porta 1", "certo": True}
+    assert padre(r, "d:aa:1")["da"] == "sw:s" and r["non_collocati"] == []
