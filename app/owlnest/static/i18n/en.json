@@ -857,5 +857,14 @@
 "C'è già una rete con questo nome:": "There is already a network with this name:",
 "OpenWISP ha rifiutato la rete (errore": "OpenWISP rejected the network (error",
 "C'è già una rete con questo nome: {}": "There is already a network with this name: {}",
-"OpenWISP ha rifiutato la rete (errore {})": "OpenWISP rejected the network (error {})"
+"OpenWISP ha rifiutato la rete (errore {})": "OpenWISP rejected the network (error {})",
+"Access point che non rispondono: le reti configurate solo lì non compaiono.": "Access points not responding: networks configured only there are not listed.",
+"Altre reti Wi‑Fi": "Other Wi‑Fi networks",
+"QR · {}": "QR · {}",
+"Rete Wi‑Fi": "Wi‑Fi network",
+"accesso senza password condivisa": "no shared password",
+"non leggibile dall'access point": "cannot be read from the access point",
+"rete aperta, senza password": "open network, no password",
+"Stampa": "Print",
+"Il nome di questa rete è nascosto: per collegarsi a mano va scritto esattamente così.": "This network's name is hidden: to connect manually, type it exactly like this."
 }

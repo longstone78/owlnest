@@ -120,7 +120,8 @@ def valida_radio(richiesta: dict, radio: dict) -> list[dict]:
 def qr_wifi(ssid: str, chiave: str, nascosta: bool = False) -> str:
     """Testo del QR standard per unirsi a una rete Wi‑Fi (Android e iOS lo leggono dalla fotocamera)."""
     e = lambda s: re.sub(r'([\\;,:"])', r"\\\1", s)  # noqa: E731
-    return f"WIFI:T:WPA;S:{e(ssid)};P:{e(chiave)};{'H:true;' if nascosta else ''};"
+    accesso = f"T:WPA;S:{e(ssid)};P:{e(chiave)};" if chiave else f"T:nopass;S:{e(ssid)};"  # senza password: rete aperta
+    return f"WIFI:{accesso}{'H:true;' if nascosta else ''};"
 
 
 CANALI_24 = (1, 6, 11)
