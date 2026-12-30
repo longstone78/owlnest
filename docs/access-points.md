@@ -24,7 +24,9 @@ and add the AP to `config/aps.json` (see `config/aps.example.json`), then `docke
 `read` gives only reading; `act` adds the instant actions (move or disconnect a client, scan, reboot, firmware);
 `vlan` lets it change the VLANs of the ports, which means writing the `network` configuration.
 
-An access point set up before `vlan` existed keeps its permissions. To add it (or take it back with `no` at the end):
+An access point set up before `vlan` existed gets it by itself: with OpenWISP, the first time you change a VLAN of its ports owlnest
+creates the template `owlnest VLAN`, which only carries the permission file, and assigns it to that AP. No SSH and no password.
+Remove the template from the device in OpenWISP to take the permission back. Without OpenWISP (with `no` at the end to take it back):
 
 ```bash
 ap/permesso-vlan.sh root@192.168.1.11

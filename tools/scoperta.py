@@ -629,6 +629,21 @@ def stato(**k) -> None:
     scrivi("scoperta_stato.json", {"in_corso": True, **k})
 
 
+def aspetta_permesso(m, ip: str, acc: dict, attesa: int) -> None:
+    """OpenWISP sta portando all'AP il permesso di cambiare le VLAN: aspetta che arrivi e che l'agente abbia finito."""
+    fine = time.monotonic() + attesa
+    while True:
+        try:
+            if m.ha_permesso(ip, acc):
+                break
+        except drivers.ErroreDriver:   # mentre applica, l'AP puo' non rispondere
+            pass
+        if time.monotonic() >= fine:
+            raise drivers.ErroreDriver("OpenWISP non ha ancora consegnato all'access point il permesso di cambiare le VLAN: non e' cambiato niente, riprova fra qualche minuto")
+        time.sleep(5)
+    time.sleep(20)   # dopo aver applicato, l'agente prova la connessione e se non va rimette la configurazione di prima: non bisogna toccare la rete in quel momento
+
+
 def azione(ric: dict) -> None:
     """Un'azione su un apparato (per ora: VLAN di una porta). L'esito va in scoperta_azione.json; le password arrivano solo nella richiesta."""
     a = ric["azione"]
@@ -642,7 +657,14 @@ def azione(ric: dict) -> None:
             elif not hasattr(m, "imposta_porta"):
                 esito["errore"] = "questo tipo di apparato non si imposta da qui"
             else:
-                r = m.imposta_porta(a["ip"], acc, int(a["porta"]), int(a["pvid"]), [int(x) for x in a.get("tagged", [])])
+                args = (a["ip"], acc, int(a["porta"]), int(a["pvid"]), [int(x) for x in a.get("tagged", [])])
+                try:
+                    r = m.imposta_porta(*args)
+                except drivers.SenzaPermesso:
+                    if not a.get("attesa_permesso"):
+                        raise
+                    aspetta_permesso(m, a["ip"], acc, int(a["attesa_permesso"]))
+                    r = m.imposta_porta(*args)
                 dopo = drivers.esegui(m, a["ip"], acc)   # rilegge: la scheda mostra lo stato vero
                 ris = leggi_json("scoperta.json", {})
                 if dopo["ok"]:

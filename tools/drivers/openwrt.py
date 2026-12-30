@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from drivers import ErroreDriver, _in_breve, descrivi_porta, differenze, piano_porta   # noqa: E402
+from drivers import ErroreDriver, SenzaPermesso, _in_breve, descrivi_porta, differenze, piano_porta   # noqa: E402
 
 MANIFEST = {"nome": "openwrt", "descrizione": "Router e access point OpenWrt (ubus)", "riconosci": r"openwrt|luci", "credenziali": ["utente", "password"]}
 PRIMA_VOLTA = "Questo apparato non usa ancora le VLAN: alla prima modifica si attivano e la sua gestione passa sulla VLAN 1. Se non risponde piu', torna da solo a prima."
@@ -83,6 +83,18 @@ def leggi(ip: str, cred: dict) -> dict:
             "porte": porte, "vlan": sorted(vlan.values(), key=lambda x: x["id"]), "vlan_per_porta": True, "scrive_vlan": not m["motivo"]}
 
 
+def ha_permesso(ip: str, cred: dict) -> bool:
+    """True se l'utente puo' scrivere la rete. La prova resta in attesa nella sua sessione e non viene mai applicata."""
+    ubus = _ubus_di(ip)
+    try:
+        ubus(_entra(ubus, cred), "uci", "add", {"config": "network", "type": "bridge-vlan"})
+        return True
+    except ErroreDriver as e:
+        if str(e).endswith("codice 6"):
+            return False
+        raise
+
+
 def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> dict:
     """Riscrive le sezioni bridge-vlan di br-lan. Si conferma solo se la rilettura coincide con quello che si e' chiesto; altrimenti l'AP torna da solo a prima (ubus uci apply con rollback).
     Se il ponte non filtrava ancora, le interfacce che stanno su br-lan (la gestione) passano su br-lan.1: con il filtro acceso br-lan da solo non riceve piu' niente."""
@@ -119,7 +131,7 @@ def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> d
                 ubus(sid, "uci", "set", {"config": "network", "section": nome, "values": {"device": d}})
     except ErroreDriver as e:
         if str(e).endswith("codice 6"):
-            raise ErroreDriver(f"l'utente {cred['utente']} non ha il permesso di cambiare le VLAN su questo apparato. Dalla cartella di owlnest: ap/permesso-vlan.sh root@{ip}") from e
+            raise SenzaPermesso(f"l'utente {cred['utente']} non ha il permesso di cambiare le VLAN e questo apparato non risulta in OpenWISP. Aggiungilo, oppure: ap/permesso-vlan.sh root@{ip}") from e
         raise
     _applica_e_conferma(ubus, sid, cred, dev, m, stato, pv, gestione, porta)
     return {"prima": prima}

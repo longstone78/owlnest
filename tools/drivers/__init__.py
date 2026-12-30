@@ -17,6 +17,10 @@ class ErroreDriver(Exception):
     """Il motivo, in parole che l'utente capisce, per cui il driver non e' entrato o non ha letto."""
 
 
+class SenzaPermesso(ErroreDriver):
+    """L'apparato ha respinto la modifica perche' l'utente non ha il permesso: non e' cambiato niente, si puo' riprovare."""
+
+
 def carica(cartella: Path = Path(__file__).parent) -> list:
     out = []
     for f in sorted(cartella.glob("*.py")):
