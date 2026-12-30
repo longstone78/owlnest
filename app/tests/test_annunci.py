@@ -87,7 +87,7 @@ def test_rinominato_tiene_il_nome_annunciato(client, tmp_path):  # noqa: F811
     main.stato["dispositivi_opn"]["arp"].append({"mac": MAC, "ip": "198.51.100.44", "intf_description": "LAN", "expired": False})
 
     def leggi():
-        x = next(x for x in client.get("/api/dispositivi").json()["dispositivi"] if x["mac"] == MAC)
+        x = next(x for x in client.get("/api/stato").json()["dispositivi"] if x["mac"] == MAC)
         n = next(n for n in client.get("/api/mappa").json()["nodi"] if n.get("mac") == MAC)
         return x["nome"], x["nome_annunciato"], n["nome"], n["nome_annunciato"]
     assert leggi() == ("telefono-di-prova",) * 4
