@@ -694,6 +694,13 @@ async def api_nome_vista(request: Request):
     return {"ok": True}
 
 
+def _ip_o_vuoto(v) -> str:
+    try:
+        return str(ipaddress.ip_address(str(v or "")))
+    except ValueError:
+        return ""
+
+
 @app.post("/api/porte/avvia")
 async def api_porte_avvia(request: Request):
     u = scrittura(request)
@@ -705,7 +712,7 @@ async def api_porte_avvia(request: Request):
     except ValueError:
         modo = "porte"
     bersagli = [{"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti() if x["online"] and x["ip"]]
-    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
+    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
                       oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")
     return {"ok": True, "totale": len(bersagli)}
