@@ -149,9 +149,7 @@ The *Port VLANs* box in the device card shows the untagged VLAN and the tagged V
 > have another way in.
 
 - **Zyxel and Netgear have no automatic rollback.** Write down the values before changing them.
-- **OpenWrt** undoes the change by itself after 30 seconds if owlnest does not confirm it. In this version the
-  confirmation is sent from a different session and OpenWrt should refuse it: owlnest may say *Done* while the access
-  point goes back to the previous VLANs. Read the ports again after a minute. The user created for owlnest
+- **OpenWrt** undoes the change by itself after 30 seconds if owlnest does not confirm it. The user created for owlnest
   on the access points cannot write the network configuration: save a login that can (for example `root`) in the card.
 - After the change owlnest checks the untagged VLAN. Check the tagged ones yourself in the box, which is read again
   from the device.

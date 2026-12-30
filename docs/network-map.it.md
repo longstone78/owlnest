@@ -153,9 +153,7 @@ Il riquadro *VLAN delle porte* nella scheda mostra la VLAN senza tag e quelle co
 > senza cavo, e tieni pronta un'altra strada per entrare.
 
 - **Zyxel e Netgear non hanno un ripristino automatico.** Annota i valori prima di cambiarli.
-- **OpenWrt** annulla da solo la modifica dopo 30 secondi se owlnest non la conferma. In questa versione la conferma
-  parte da un'altra sessione e OpenWrt dovrebbe rifiutarla: owlnest può dire *Fatto* mentre l'access point torna alle
-  VLAN di prima. Rileggi le porte dopo un minuto. L'utente creato per owlnest sugli
+- **OpenWrt** annulla da solo la modifica dopo 30 secondi se owlnest non la conferma. L'utente creato per owlnest sugli
   access point non può scrivere la configurazione di rete: salva nella scheda un accesso che possa farlo (per esempio
   `root`).
 - Dopo la modifica owlnest controlla la VLAN senza tag. Quelle con tag controllale tu nel riquadro, che viene riletto
