@@ -335,6 +335,7 @@ document.addEventListener("click", async (ev) => {   // nome solo per la vista: 
   if (nome === null) return;
   try {
     await api("/api/nome-vista", { method: "POST", body: JSON.stringify({ chiave: b.dataset.nomeVista, nome }) });
+    mappaLista = null;
     await aggiorna(); if (location.hash === "#mappa") await disegnaMappa();
     $("#dettaglio").hidden = true;
   } catch (e) { alert(e.message); }
@@ -1362,7 +1363,7 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   const nome = b.dataset.apRinomina, etichetta = prompt("Nuovo nome per questo access point (vuoto = nome originale):", nomeAP(nome));
   if (etichetta === null) return;
-  try { await api(`/api/ap/${encodeURIComponent(nome)}/rinomina`, { method: "POST", body: JSON.stringify({ etichetta }) }); await aggiorna(); }
+  try { await api(`/api/ap/${encodeURIComponent(nome)}/rinomina`, { method: "POST", body: JSON.stringify({ etichetta }) }); mappaLista = null; await aggiorna(); }
   catch (e) { alert(e.message); }
 });
 
