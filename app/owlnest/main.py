@@ -378,9 +378,10 @@ def dispositivi_correnti() -> list[dict]:
     d_opn = stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}
     clienti = [c for a in stato["ap"].values() for c in a.get("clienti", [])]
     disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
-    nomi = ctx["reg"].nomi()
+    nomi, vista = ctx["reg"].nomi(), ctx["reg"].nomi_vista()
     for x in disp:
-        x["nome_rete"], x["nome"] = x["nome"], nomi.get(x["mac"]) or x["nome"]
+        x["nome_rete"], x["nome"] = x["nome"], vista.get(x["mac"]) or nomi.get(x["mac"]) or x["nome"]
+        x["nome_vista"] = x["mac"] in vista
     return sorted(disp, key=lambda x: (not x["online"], x["nome"].lower()))
 
 
@@ -651,9 +652,30 @@ async def api_mappa(request: Request):
     for d in await asyncio.gather(*(dall_ap(n) for n in ctx["aps"])):
         for k, v in d.items():
             ssid_vlan.setdefault(k, v)
-    return costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
-                            riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
-                            inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
+    m = costruisci_mappa(dispositivi_correnti(), aps, _json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
+                         riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
+                         inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
+    vista = ctx["reg"].nomi_vista()
+    for n in m["nodi"]:
+        n["chiave"] = n.get("mac") or n.get("ip") or n["id"]
+        if n["chiave"] in vista:
+            n["nome_originale"], n["nome"] = n["nome"], vista[n["chiave"]]
+    return m
+
+
+@app.post("/api/nome-vista")
+async def api_nome_vista(request: Request):
+    """Rinomina un dispositivo solo nel pannello (vuoto = nome originale). Non scrive niente su OPNsense o sull'apparato."""
+    u = scrittura(request)
+    dati = await request.json()
+    chiave, nome = str(dati.get("chiave", "")).strip().lower(), " ".join(str(dati.get("nome", "")).split())
+    if not re.fullmatch(r"[0-9a-z:.\-_]{1,64}", chiave):
+        raise HTTPException(400, "dispositivo non valido")
+    if nome and (len(nome) > 63 or not nome.isprintable()):
+        raise HTTPException(400, "Nome: fino a 63 caratteri")
+    ctx["reg"].imposta_nome_vista(chiave, nome)
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="nome mostrato di un dispositivo", oggetto=chiave, dettagli={"nome": nome or "(originale)"}, esito="ok")
+    return {"ok": True}
 
 
 @app.post("/api/porte/avvia")
@@ -741,8 +763,8 @@ async def api_accessi(request: Request):
     utente(request)
     esiti = (_json_o_none(_porte_file("scoperta.json")) or {}).get("esiti") or {}
     return {"driver": DRIVER_NOMI, "scrivibile": os.access(accessi_env.percorso_env(), os.W_OK),
-            "accessi": [{"ip": v["ip"], "driver": v.get("driver", ""), "utente": v.get("utente", ""), "esito": esiti.get(f"env:{v['ip']}")}
-                        for v in accessi_env.leggi(accessi_env.percorso_env())]}
+            "accessi": [{"ip": v["ip"], "driver": v.get("driver", ""), "utente": v.get("utente", ""), "esito": esiti.get(v["id"]),
+                         "ha_password": bool(v.get("password")), "configurato": v["id"].startswith("auto:")} for v in _accessi_noti()]}
 
 
 @app.post("/api/accessi")

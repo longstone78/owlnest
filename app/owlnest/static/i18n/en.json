@@ -833,5 +833,15 @@
 "la porta ha un cavo collegato, cambiarle la VLAN puo' interrompere il collegamento": "the port has a cable plugged in, changing its VLAN can break the link",
 "Accesso riuscito: le impostazioni dell'apparato sono qui sopra.": "Login worked: the device settings are shown above.",
 "Utente e password restano salvati in owlnest e non si mostrano più. Per OPNsense: utente = chiave API, password = segreto API.": "Username and password stay saved in owlnest and are never shown again. For OPNsense: user = API key, password = API secret.",
-"owlnest non riesce a salvare l'accesso: controlla i permessi del file di configurazione.": "owlnest cannot save the login: check the configuration file permissions."
+"owlnest non riesce a salvare l'accesso: controlla i permessi del file di configurazione.": "owlnest cannot save the login: check the configuration file permissions.",
+"modifica": "edit",
+"Nome mostrato in owlnest (vuoto = nome originale). Non cambia il nome sul dispositivo:": "Name shown in owlnest (empty = original name). It does not change the name on the device:",
+"Nome: fino a 63 caratteri": "Name: up to 63 characters",
+"dispositivo non valido": "invalid device",
+"nome mostrato di un dispositivo": "displayed name of a device",
+"Nodo senza indirizzo IP: si può solo rinominare.": "Node without an IP address: it can only be renamed.",
+"Accesso già configurato": "Login already configured",
+"senza password": "no password",
+"Utente e password": "Username and password",
+"Porte non leggibili": "Ports could not be read"
 }
