@@ -43,16 +43,18 @@ def test_tre_ap_tre_canali():
 
 def test_candidati_5ghz():
     tutti = [*range(36, 65, 4), *range(100, 145, 4), *range(149, 174, 4)]
-    assert canali.candidati("5", 80, tutti) == [36, 52, 100]
-    assert canali.candidati("5", 160, tutti) == [36]
-    assert not {120, 124, 128, 149} & set(canali.candidati("5", 20, tutti))
+    assert canali.candidati("5", 80, tutti) == [36]
+    assert canali.candidati("5", 160, tutti) == []
+    assert canali.candidati("5", 40, tutti) == [36, 44]
+    assert canali.candidati("5", 20, tutti) == [36, 40, 44, 48]   # mai quelli con controllo radar
     assert canali.candidati("2", 20, [1, 2, 6]) == [1, 6]
 
 
-def test_5ghz_la_sola_potenza_non_fa_cambiare():
-    # misurato: AP-LAB sul 36, un AP di prova mai sentito sullo stesso canale
-    radio = {"lab": rad(36, [vic(108, -85, 80)], cand=(36, 52, 100, 116)), "prova": rad(36, mhz=80, cand=())}
-    assert canali.assegna("5", radio, {}) == {}
+def test_5ghz_senza_alternative_resta_fermo():
+    # AP_Sala largo 80 MHz e AP-LAB largo 20 stanno tutti e due nel blocco 36-48
+    radio = {"lab": rad(36, cand=(36, 40, 44, 48)), "sala": rad(36, mhz=80, cand=(36,))}
+    assert canali.assegna("5", radio, {("sala", "lab"): -82}) == {}
+    assert canali.assegna("5", radio | {"sala": rad(36, cand=())}, {("sala", "lab"): -60}) == {"lab": 40}
 
 
 def test_blocchi_e_sovrapposizione():

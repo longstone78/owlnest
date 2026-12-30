@@ -17,9 +17,6 @@ log = logging.getLogger("owlnest.canali")
 GUADAGNO_MINIMO = 0.5      # sotto questo miglioramento il canale resta quello che è
 NOSTRO = 0.5               # in più per un nostro AP: ha gli stessi client, quindi traffico sicuro
 NON_SENTITO = 0.2          # un nostro AP che nessuno dei due sente: probabilmente lontano, ma meglio evitarlo
-# 5 GHz: costo in più dove la potenza ammessa in Europa è minore (52-64: 20 dBm, 36-48: 23, 100-140: 27)
-POTENZA = ((52, 64, 0.3), (36, 48, 0.15), (100, 140, 0.0))   # da sola non basta a far cambiare canale
-METEO = {120, 124, 128}    # radar meteo: 10 minuti di silenzio prima di trasmettere
 ORE_NOTTE = range(3, 6)
 
 
@@ -44,12 +41,9 @@ def blocco(canale: int, mhz: int) -> set[int]:
 def candidati(banda: str, mhz: int, permessi: list[int]) -> list[int]:
     if banda == "2":
         return [c for c in (1, 6, 11) if c in permessi]
-    out = []
-    for c in (*range(36, 65, 4), *range(100, 141, 4)):
-        b = blocco(c, mhz)
-        if c == min(b) and b <= set(permessi) and not b & METEO and max(b) <= 140 and not (min(b) < 65 < max(b)):
-            out.append(c)
-    return out
+    # Solo 36-48. Dal 52 in su serve il controllo radar, e non tutte le radio ripartono: provato il 31-12-2026,
+    # un FRITZ!Box 7530 mandato sul 116 è rimasto senza 5 GHz. Chi li vuole li sceglie a mano.
+    return [c for c in (36, 40, 44, 48) if c == min(blocco(c, mhz)) and blocco(c, mhz) <= {36, 40, 44, 48} & set(permessi)]
 
 
 def sovrapposizione(banda: str, a: int, mhz_a: int, b: int, mhz_b: int) -> float:
@@ -81,8 +75,6 @@ def costo(banda: str, nome: str, canale: int, radio: dict[str, dict], scelti: di
         if altro != nome:
             s = [sentiti[k] for k in ((nome, altro), (altro, nome)) if k in sentiti]
             tot += (peso(max(s)) + NOSTRO if s else NON_SENTITO) * sovrapposizione(banda, canale, r["mhz"], c, radio[altro]["mhz"])
-    if banda == "5":
-        tot += next((p for a, b, p in POTENZA if a <= canale <= b), 0.0)
     return tot
 
 
