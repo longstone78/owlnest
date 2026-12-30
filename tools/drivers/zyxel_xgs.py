@@ -1,4 +1,5 @@
 """Zyxel XGS/GS (interfaccia web con login RSA): modello, porte su/giu' e velocita', VLAN e PVID."""
+import json
 import sys
 from pathlib import Path
 
@@ -49,20 +50,37 @@ def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> d
         if not 1 <= porta <= n:
             raise ErroreDriver(f"questo switch ha le porte da 1 a {n}")
         def leggi_stato():
-            d = z._get("vlan_vlanList")["data"]
+            r = z._get("vlan_vlanList")
+            z.tok = r.get("xsrfToken") or z.tok   # dopo il login il codice lo da' lo switch: con un altro rifiuta ogni modifica
+            d = r["data"]
+            if any(d.get(f"isTrunk{i}") for i in range(4)):
+                raise ErroreDriver("su questo switch ci sono porte unite (LAG): le VLAN vanno cambiate dalla sua pagina")
+            altri_pvid[:] = [int(v) for v in d["pvids"][n:]]
             porte = lambda m: {i + 1 for i in range(n) if int(m, 16) >> i & 1}
             return {int(q[0]): {"porte": porte(q[1]), "tagged": porte(q[2])} for q in d["qvlans"]}, {i + 1: int(d["pvids"][i]) for i in range(n)}
+        altri_pvid = []   # dopo le porte vengono i 4 gruppi LAG: la pagina dello switch li rimanda sempre
         vlan, pv = leggi_stato()
+
+        def manda(cmd, campi):
+            try:
+                r = json.loads(z._post(cmd, f"_ds=1&{campi}&xsrfToken={z.tok}&_de=1"))
+            except ValueError:   # risposta illeggibile: decide la rilettura
+                return
+            if r.get("status", "ok") != "ok" or "logout" in r:
+                raise ErroreDriver(f"lo switch ha rifiutato la modifica ({r.get('msg') or r.get('status') or 'sessione chiusa'})")
 
         def applica(cambiate, nuovi_pvid):
             def set_vlan(v, c):
-                z._post("vlan_vlanAddMod", f"_ds=1&vid={v}&lplist={_maschera(c['porte'])}&tpbmp={_maschera(c['tagged'])}&xsrfToken={z.tok}&_de=1")
+                if not c["porte"] and v != 1:   # la VLAN 1 non si puo' cancellare
+                    manda("vlan_vlanDel", f"vid={v}")
+                else:
+                    manda("vlan_vlanAddMod", f"vid={v}&lplist={_maschera(c['porte'])}&tpbmp={_maschera(c['tagged'])}")
             aggiunte = {v: c for v, c in cambiate.items() if porta in c["porte"]}   # prima si entra nelle VLAN nuove, poi si cambia il PVID, poi si esce dalle vecchie
             for v, c in aggiunte.items():
                 set_vlan(v, c)
             if nuovi_pvid:
                 tutti = {**pv, **nuovi_pvid}
-                z._post("vlan_vlanPvid", "_ds=1&" + "&".join(f"pvids{i - 1}={tutti[i]}" for i in range(1, n + 1)) + f"&xsrfToken={z.tok}&_de=1")
+                manda("vlan_vlanPvid", "&".join(f"pvids{i}={v}" for i, v in enumerate([*(tutti[i] for i in range(1, n + 1)), *altri_pvid])))
             for v, c in cambiate.items():
                 if v not in aggiunte:
                     set_vlan(v, c)

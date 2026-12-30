@@ -1,5 +1,6 @@
 """Scrittura delle VLAN di una porta, con apparati simulati: nessuna prova esce in rete."""
 import copy
+import json
 import sys
 import urllib.parse
 from pathlib import Path
@@ -61,10 +62,9 @@ def zyxel_finto(sw):
     porte = lambda m: {i + 1 for i in range(32) if int(m, 16) >> i & 1}
 
     class Z:
-        tok = "t"
-
+        """Si comporta come la pagina web dell'XGS1250: codice dato dallo switch, PVID anche dei 4 LAG, VLAN vuote solo da cancellare."""
         def __init__(self, base, password):
-            pass
+            self.tok = "inventato"
 
         def accedi(self):
             pass
@@ -76,19 +76,29 @@ def zyxel_finto(sw):
                 raise OSError("timed out")
             if cmd == "home_systemData":
                 return {"data": {"max_port": len(PVID)}}
-            return {"data": {"pvids": [sw.pvid[p] for p in sorted(sw.pvid)], "qvlans": [[v, bit(x["porte"]), bit(x["tagged"])] for v, x in sw.vlan.items()]}}
+            return {"xsrfToken": "dello-switch", "data": {**{f"isTrunk{i}": int(i == 0 and getattr(sw, "lag", False)) for i in range(4)},
+                    "pvids": [sw.pvid[p] for p in sorted(sw.pvid)] + [1] * 4,
+                    "qvlans": [[v, bit(x["porte"]), bit(x["tagged"])] for v, x in sw.vlan.items() if x["porte"] or v == 1]}}
 
         def _post(self, cmd, corpo):
             if sw.muto:
                 raise OSError("timed out")
             q = dict(urllib.parse.parse_qsl(corpo))
-            if cmd == "vlan_vlanAddMod":
+            if q["xsrfToken"] != "dello-switch":
+                return json.dumps({"status": "error", "msg": "token"})
+            if cmd == "vlan_vlanDel":
+                assert q["vid"] != "1"
+                sw.scrivi("vlan", int(q["vid"]), {"porte": set(), "tagged": set()})
+            elif cmd == "vlan_vlanAddMod":
+                if q["lplist"] == "0x0" and q["vid"] != "1":
+                    return json.dumps({"status": "error", "msg": "vuota"})
                 sw.scrivi("vlan", int(q["vid"]), {"porte": porte(q["lplist"]), "tagged": porte(q["tpbmp"])})
             else:
-                assert cmd == "vlan_vlanPvid"
+                assert cmd == "vlan_vlanPvid" and [q[f"pvids{i}"] for i in range(len(PVID), len(PVID) + 4)] == ["1"] * 4
                 for p in PVID:
                     if sw.pvid[p] != int(q[f"pvids{p - 1}"]):
                         sw.scrivi("pvid", p, int(q[f"pvids{p - 1}"]))
+            return json.dumps({"status": "ok"})
     return Z
 
 
@@ -236,6 +246,28 @@ def test_netgear_password_rifiutata_e_risposte_perse(monkeypatch, ora):
     with pytest.raises(drivers.ErroreDriver, match="non ha risposto alla lettura"):
         m.imposta_porta(IP, CRED, 2, 1, [])
     assert sw.scritture == n
+
+
+def test_ultima_porta_tolta_da_una_vlan(prepara):
+    sw, imposta = prepara()
+    imposta(2, 1, [30])
+    imposta(2, 1, [])
+    assert sw.come_prima()
+
+
+def test_zyxel_rifiuto_e_lag_si_dicono(monkeypatch, ora):
+    m, sw = driver("zyxel-xgs"), Switch()
+    Z = zyxel_finto(sw)
+    monkeypatch.setattr(m, "Zyxel", Z)
+    vero = Z._post
+    monkeypatch.setattr(Z, "_post", lambda self, cmd, corpo: json.dumps({"status": "error", "msg": "VLAN piene"}))
+    with pytest.raises(drivers.ErroreDriver, match="non applicata.*rifiutato la modifica .VLAN piene"):
+        m.imposta_porta(IP, CRED, 2, 1, [15])
+    monkeypatch.setattr(Z, "_post", vero)
+    sw.lag = True
+    with pytest.raises(drivers.ErroreDriver, match="LAG"):
+        m.imposta_porta(IP, CRED, 2, 1, [15])
+    assert sw.scritture == 0
 
 
 # ---------- OpenWrt ----------
