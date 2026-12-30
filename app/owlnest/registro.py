@@ -32,6 +32,8 @@ class Registro:
               servizi TEXT NOT NULL DEFAULT '[]', orari TEXT NOT NULL DEFAULT '[]');
             CREATE TABLE IF NOT EXISTS nomi (
               mac TEXT PRIMARY KEY, nome TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS nomi_vista (
+              chiave TEXT PRIMARY KEY, nome TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ap_nomi (
               nome TEXT PRIMARY KEY, etichetta TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS vlan_note (
@@ -149,6 +151,17 @@ class Registro:
             self.db.execute("INSERT OR REPLACE INTO ap_nomi (nome, etichetta) VALUES (?,?)", (nome, etichetta))
         else:
             self.db.execute("DELETE FROM ap_nomi WHERE nome = ?", (nome,))
+        self.db.commit()
+
+    def nomi_vista(self) -> dict[str, str]:
+        """Nomi scelti dall'utente per i dispositivi (chiave = MAC, o IP, o id del nodo): solo per mostrarli, niente viene scritto sull'apparato."""
+        return dict(self.db.execute("SELECT chiave, nome FROM nomi_vista"))
+
+    def imposta_nome_vista(self, chiave: str, nome: str) -> None:
+        if nome:
+            self.db.execute("INSERT OR REPLACE INTO nomi_vista (chiave, nome) VALUES (?,?)", (chiave, nome))
+        else:
+            self.db.execute("DELETE FROM nomi_vista WHERE chiave = ?", (chiave,))
         self.db.commit()
 
     def ap_aggiunti(self) -> list[dict]:

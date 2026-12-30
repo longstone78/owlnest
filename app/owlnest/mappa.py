@@ -80,7 +80,7 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
     ip_ap = {a.get("ip"): n for n, a in aps.items() if a.get("ip")}
 
     for n in switch:
-        nodi[f"sw:{n}"] = {"id": f"sw:{n}", "tipo": "switch", "nome": n, "online": True}
+        nodi[f"sw:{n}"] = {"id": f"sw:{n}", "tipo": "switch", "nome": n, "ip": switch[n].get("ip") or "", "online": True}
     for n, a in aps.items():
         nodi[f"ap:{n}"] = {"id": f"ap:{n}", "tipo": "ap", "nome": n, "ip": a.get("ip", ""), "online": bool(a.get("online"))}
 

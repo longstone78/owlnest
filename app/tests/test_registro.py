@@ -46,3 +46,13 @@ def test_profili_riutilizzabili(tmp_path):
     reg.elimina_modello(mid)
     assert reg.modelli() == {}
     Registro(tmp_path / "r.db")  # riaprire un database già migrato non fallisce
+
+
+def test_nomi_vista(tmp_path):
+    from owlnest.registro import Registro
+
+    reg = Registro(tmp_path / "r.db")
+    reg.imposta_nome_vista("198.51.100.7", "OMV")
+    assert reg.nomi_vista() == {"198.51.100.7": "OMV"}
+    reg.imposta_nome_vista("198.51.100.7", "")
+    assert reg.nomi_vista() == {}
