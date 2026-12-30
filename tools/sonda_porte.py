@@ -207,7 +207,7 @@ def tabelle(misure: dict, nomi: list, remoti: set = frozenset()) -> dict:
 
 
 def prova(bersagli: list, env: dict, avanzamento) -> dict:
-    ip_sw = {}
+    ip_sw, assenti = {}, []
     sorgenti = {}   # nome -> (funzione contatori, traffico atteso in unita' del contatore, "pacchetti"/"byte")
     zy = None
     if env.get("SWITCH_ZYXEL_URL") and env.get("SWITCH_ZYXEL_PASSWORD"):
@@ -218,6 +218,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
             ip_sw["zyxel"] = urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or ""
         except OSError as e:   # spento o tolto: la mappa si fa con gli altri. Una password rifiutata invece ferma la ricerca e si vede nel pannello
             print(f"zyxel non raggiungibile, lo salto: {e}", file=sys.stderr)
+            assenti.append(urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or "")
             zy = None
     try:
         ns = Nsdp()
@@ -273,7 +274,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
         tab = {n: {**v, "mac": {m: p for m, p in v["mac"].items() if ":" in m and not m.startswith("switch:")}} for n, v in tabelle(misure, list(sorgenti), remoti).items()}
         for n, v in dubbi(grezzi, tab).items():
             tab[n]["dubbi"] = v
-        return {"switch": {n: {"unita": u, "ip": ip_sw.get(n, "")} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati, "tabelle": tab}
+        return {"switch": {n: {"unita": u, "ip": ip_sw.get(n, "")} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati, "tabelle": tab, "assenti": assenti}
     finally:
         if zy:
             zy.esci()

@@ -90,4 +90,4 @@ def test_uno_switch_tolto_non_ferma_la_ricerca(monkeypatch):
     monkeypatch.setattr(sonda, "risponde", lambda ip: False)
     monkeypatch.setattr(sonda, "in_rete", lambda ip: True)
     r = sonda.prova([{"mac": "02:00:00:00:00:01", "ip": "198.51.100.9"}], env, lambda *a: None)
-    assert list(r["switch"]) == ["sala"] and r["dispositivi"]["02:00:00:00:00:01"]["visto"] is False
+    assert list(r["switch"]) == ["sala"] and r["assenti"] == ["198.51.100.8"] and r["dispositivi"]["02:00:00:00:00:01"]["visto"] is False

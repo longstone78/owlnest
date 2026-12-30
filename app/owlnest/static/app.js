@@ -213,7 +213,9 @@ let porte = null;
 const nomePorta = (p) => `${p[0]} porta ${p[1]}`;
 
 async function caricaPorte() {
+  const prima = porte;
   try { porte = await api("/api/porte"); } catch { return; }
+  if (prima && prima.porte?.quando !== porte.porte?.quando && !$("#p-mappa").hidden) disegnaMappa();   // ricerca finita: la mappa a schermo e' quella vecchia
   const st = porte.stato;
   for (const el of document.querySelectorAll("#porte-stato, #mappa-stato")) aggiornaStatoPorte(el, st);
   for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia, #riconosci-avvia, #mappa-riconosci")) b.disabled = !!(st?.in_corso || porte.richiesta);

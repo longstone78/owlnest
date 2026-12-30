@@ -104,6 +104,22 @@ Devono rispondere almeno quattro dispositivi, altrimenti owlnest non capisce su 
 *Riconosci i dispositivi* li scansiona con nmap e aggiunge alla scheda sistema, ruolo, servizi aperti e link alle
 interfacce web. I telefoni spesso non hanno porte aperte, quindi per loro non trova niente.
 
+### Quando parte la ricerca
+
+Dopo la prima ricerca owlnest la ripete da solo: entro pochi minuti quando un cavo si sposta (una porta di un access point
+si accende o si spegne, o un apparato di rete compare dietro un'altra scheda di un nodo Proxmox) e comunque ogni 6 ore.
+Dura circa 3 minuti e manda a ogni dispositivo pochi MB di traffico di prova.
+
+### Macchine virtuali e cavi da un nodo Proxmox (consigliato)
+
+`tools/nodo.py` gira come servizio su un nodo Proxmox, legge soltanto e tiene aggiornato owlnest da solo: quale nodo ospita
+quale macchina e quale MAC sta dietro ogni scheda fisica (il ponte di un nodo è uno switch). Così i cavi di quel nodo non
+si dichiarano a mano. Servono `nodo.py`, `inventario.py`, `ascolta_annunci.py` e `cerca_nomi.py` nella stessa cartella.
+
+```bash
+nodo.py --file /var/lib/owlnest-nodo.json --invia root@192.0.2.10:/opt/owlnest/data/nodo-NOME.json
+```
+
 ### Macchine virtuali e cavi (facoltativo)
 
 `tools/inventario.py` gira come root su un nodo Proxmox, legge tutto il cluster con `pvesh` e scrive quale host ospita

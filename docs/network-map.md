@@ -102,7 +102,23 @@ At least four devices must answer, otherwise owlnest cannot tell which port the 
 Scans the online devices with nmap and adds system, role, open services and links to web interfaces to their cards.
 Phones often have no open port, so nothing is found for them.
 
-### Virtual machines and cables (optional)
+### When the search runs
+
+After the first search, owlnest repeats it on its own: within a few minutes when a cable moves (a port of an access point
+goes up or down, or a network device appears behind another NIC of a Proxmox node) and every 6 hours in any case. It takes
+about 3 minutes and sends a few MB of test traffic to each device.
+
+### Virtual machines and cables from a Proxmox node (recommended)
+
+`tools/nodo.py` runs as a service on a Proxmox node, only reads, and keeps owlnest up to date on its own: which node hosts
+which guest, and which MAC address sits behind each physical NIC (the bridge of a node is a switch). With it no cable of
+that node has to be declared by hand. It needs `nodo.py`, `inventario.py`, `ascolta_annunci.py` and `cerca_nomi.py` in the same folder.
+
+```bash
+nodo.py --file /var/lib/owlnest-nodo.json --invia root@192.0.2.10:/opt/owlnest/data/nodo-NAME.json
+```
+
+### Virtual machines and cables by hand (optional)
 
 `tools/inventario.py` runs as root on a Proxmox node, reads the whole cluster with `pvesh` and prints which host runs
 which guest. Cables that no software can read are declared by hand with `--cavo host.nic=switch:port`, using the switch
