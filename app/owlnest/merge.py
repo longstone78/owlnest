@@ -126,8 +126,10 @@ def unisci_dispositivi(
         if not x["nome"]:
             x["nome"] = r.get("hostname") or ""
         x["nome_annunciato"] = r.get("hostname") or ""
-        x["ip"] = r.get("address") or x["ip"]
-        x["rete"] = r.get("if_descr") or x["rete"]
+        # Un lease resta valido per ore dopo che il dispositivo ha cambiato rete: se e' stato visto altrove, vale dove e' stato visto.
+        if not (x["ip"] and x["rete"] and r.get("if_descr") and x["rete"] != r["if_descr"]):
+            x["ip"] = r.get("address") or x["ip"]
+            x["rete"] = r.get("if_descr") or x["rete"]
         x["produttore"] = x["produttore"] or r.get("mac_info") or ""
 
     for r in arp:

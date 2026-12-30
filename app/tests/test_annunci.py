@@ -96,6 +96,17 @@ def test_senza_nome_mai_il_mac_se_c_e_un_indirizzo():
     assert x["nome"] == "198.51.100.44" and nomi.senza_nome(x)
 
 
+def test_lease_vecchio_non_sposta_chi_ha_cambiato_rete():
+    from datetime import datetime, timezone
+    visto = [{"ether_address": MAC, "ip_address": ip, "interface_name": r, "last_seen": f"2026-01-02T10:0{m}:00Z"}
+             for m, (ip, r) in enumerate((("198.51.100.44", "LAN"), ("203.0.113.44", "OSPITI")))]
+    lease = [{"hwaddr": MAC, "address": "198.51.100.44", "if_descr": "LAN", "hostname": "pc"}]
+    u = lambda v: unisci_dispositivi(leases=lease, static_hosts=[], arp=[], discovery=v, wifi_clients=[],   # noqa: E731
+                                     adesso=datetime(2026, 1, 2, 11, tzinfo=timezone.utc))[0]
+    assert (u(visto)["ip"], u(visto)["rete"]) == ("203.0.113.44", "OSPITI")
+    assert (u(visto[:1])["ip"], u([])["ip"]) == ("198.51.100.44", "198.51.100.44")
+
+
 def test_produttore_dal_nome_annunciato():
     arp = [{"mac": MAC, "ip": "198.51.100.44", "intf_description": "LAN"}]
     for n in ("", "Telefono"):   # senza nome in rete, o con un nome dato in rete che non dice il produttore
