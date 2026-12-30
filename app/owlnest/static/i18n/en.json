@@ -850,5 +850,12 @@
 "Utente e password": "Username and password",
 "Porte non leggibili": "Ports could not be read",
 "Switch non gestito": "Unmanaged switch",
-"Apparato sconosciuto": "Unknown device"
+"Apparato sconosciuto": "Unknown device",
+"una password per VLAN": "one password per VLAN",
+"Questa rete ha password per VLAN che owlnest non sa riprodurre: non si può importare": "This network has per-VLAN passwords that owlnest cannot reproduce: it cannot be imported",
+"Questa rete ha una password per ogni VLAN: da qui si cambiano solo nome, bande e visibilità": "This network has one password per VLAN: only its name, bands and visibility can be changed here",
+"C'è già una rete con questo nome:": "There is already a network with this name:",
+"OpenWISP ha rifiutato la rete (errore": "OpenWISP rejected the network (error",
+"C'è già una rete con questo nome: {}": "There is already a network with this name: {}",
+"OpenWISP ha rifiutato la rete (errore {})": "OpenWISP rejected the network (error {})"
 }

@@ -1286,7 +1286,7 @@ async function disegnaReti() {
   const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>
     ${reti.ap.map((a) => `<td>${f.tipo === "casa" ? `<input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" data-casa="${esc(a.nome)}" ${casa.ap.includes(a.nome) ? "checked" : ""}>` : ""}${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? caselle(f.ssid, a) : ""}</td>`).join("")}
     <td><button class="btn piccolo grigio" data-rete-mod="${f.tipo}">Modifica</button></td></tr>`).join("");
-  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
+  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlans ? `${esc(r.vlans.join(", "))}<span class="sub">una password per VLAN</span>` : r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
     ${reti.ap.map((a) => `<td>${caselle(r.ssid, a, r)}</td>`).join("")}
     <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
   const altre = reti.altre.map((r) => `<tr><td>${esc(r.ssid)}<span class="sub">configurata sull'access point</span></td><td>—</td>
@@ -1314,8 +1314,10 @@ async function modificaRete(tipo, id) {
   for (const k of ["ssid", "sicurezza", "banda"]) f.elements[k].value = r[k] ?? "";
   f.elements.vlan.value = r.vlan || "";
   f.nascosta.checked = !!r.nascosta; f.isola.checked = !!r.isola; f.attiva.checked = !!r.attiva;
-  f.elements.vlan.required = tipo === "vlan" && !(id && r.vlan == null);
   f.querySelectorAll("[data-solo]").forEach((x) => { x.hidden = x.dataset.solo !== tipo; });
+  f.elements.vlan.required = tipo === "vlan" && !(id && r.vlan == null);
+  // con una password per VLAN, VLAN e password restano quelle importate
+  for (const k of ["vlan", "chiave", "sicurezza"]) f.elements[k].closest("label").hidden = !!r.vlans || (k === "vlan" && tipo !== "vlan");
   $("#rete-titolo").textContent = tipo === "casa" ? "Rete di casa" : tipo === "ospiti" ? "Rete ospiti" : id ? "Modifica la rete su VLAN" : "Nuova rete su VLAN";
   msg("#m-reti", ""); $("#rete-modulo").hidden = false; f.elements.ssid.focus();
 }
@@ -1555,6 +1557,15 @@ document.addEventListener("change", async (ev) => {
   try { await api("/api/reti/banda", { method: "POST", body: JSON.stringify({ ssid: c.dataset.ssid, ap: c.dataset.ap, radio: c.dataset.banda, acceso: c.checked }) }); }
   catch (e) { alert(e.message); }
   inseguiReti();
+});
+
+// Copia in owlnest una rete configurata sull'AP; sull'AP non cambia niente
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-importa]");
+  if (!b) return;
+  b.disabled = true;
+  try { await api("/api/reti/importa", { method: "POST", body: JSON.stringify({ ssid: b.dataset.importa }) }); await disegnaReti(); }
+  catch (e) { alert(e.message); b.disabled = false; }
 });
 
 // Dopo una spunta l'AP applica con calma: si ridisegna subito e poi ancora, finché ha avuto il tempo

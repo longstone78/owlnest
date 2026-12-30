@@ -983,7 +983,7 @@ async def api_vlan_elimina(tag: int, request: Request):
     conferma_codice(request, await request.json())
 
     async def fn():
-        if ctx.get("ow") and any(reti.leggi(t)["vlan"] == tag for t in await reti.elenco(ctx["ow"])):
+        if ctx.get("ow") and any(tag in (r["vlan"], *r.get("vlans", ())) for r in map(reti.leggi, await reti.elenco(ctx["ow"]))):
             raise ErroreAzione("Una rete Wi‑Fi usa questa VLAN: elimina prima la rete")
         return await ctx["scr"].in_sicurezza(f"rimozione VLAN {tag}", lambda: ctx["vlan"].elimina(tag))
 
@@ -1484,17 +1484,18 @@ async def api_reti_importa(request: Request):
     u = scrittura(request)
     ssid = str((await request.json()).get("ssid", ""))
     ow = _ow()
-    nome = None
-    for n in ctx["aps"]:  # dalla configurazione: vale anche per una rete spenta
-        if ssid in await _reti_proprie(n, {}):
-            nome = n
-            break
+    nomi = list(ctx["aps"])  # dalla configurazione: vale anche per una rete spenta
+    lette = dict(zip(nomi, await asyncio.gather(*(_reti_proprie(n, {}) for n in nomi))))
+    # se più AP hanno questa rete, comanda uno che la tiene accesa: altrove può esserci una vecchia copia
+    nome = min((n for n in nomi if ssid in lette[n]), key=lambda n: not lette[n][ssid]["accesa"], default=None)
     if not nome:
         raise HTTPException(404, "Rete non trovata sugli access point")
     org = (await ow.gruppo(GRUPPO_WIFI))["organization"]
 
     async def fn():
-        return {"id": await reti.salva(ow, reti.da_uci(await _sezioni_wifi(nome), ssid), org, None, senza_vlan=True)}
+        rete = (await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "network"})).get("values") or {}
+        dati = reti.da_uci(await _sezioni_wifi(nome), ssid, rete)
+        return {"id": await reti.salva(ow, dati, org, None, senza_vlan=not dati.get("vlan"))}
 
     await esegui(request, u, "importa rete Wi‑Fi", nome, {"ssid": ssid}, fn)
     return {"ok": True}
