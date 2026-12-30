@@ -25,7 +25,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main.totp, "verifica", lambda s, c: c in ("111111", "222222", "333333"))
     monkeypatch.setattr(main, "codici_usati", {})
     monkeypatch.setattr(main, "tentativi", {})
-    monkeypatch.setattr(main, "ctx", {"reg": Registro(tmp_path / "r.db"), "aps": {"ap-uno": SimpleNamespace(url="http://198.51.100.21/ubus")}})
+    monkeypatch.setattr(main, "ctx", {"reg": Registro(tmp_path / "r.db"), "aps": {"ap-uno": SimpleNamespace(url="http://198.51.100.21/ubus", user="hub", password="s-hub")}})
     monkeypatch.setitem(main.sessioni, "s", ("admin", time.time() + 100))
     c = TestClient(main.app, base_url="https://testserver", cookies={"owlnest": "s"}, headers={"X-Owlnest": "1"})
     c.cartella = tmp_path
@@ -57,7 +57,7 @@ def test_mostra_quelle_note_e_dice_a_cosa_servono(client):
     assert r.headers["cache-control"] == "no-store"
     note = {v["indirizzo"]: v for v in r.json()["note"]}
     assert {k: (v["password"], v["uso"]) for k, v in note.items()} == {
-        "198.51.100.1": ("s-api", "api"), "198.51.100.21": ("s-hub", "servizio"), "198.51.100.6": ("salvata-env", ""),
+        "198.51.100.1": ("s-api", "api"), "198.51.100.21": ("s-hub", "condivisa"), "198.51.100.6": ("salvata-env", ""),
         "198.51.100.7": ("", ""), "*": ("s-comm", "snmp")}
     assert note["198.51.100.21"]["nome"] == "ap-uno"
     assert "hash-admin" not in r.text and "PROVA" not in r.text
@@ -92,3 +92,9 @@ def test_un_file_rovinato_non_viene_sovrascritto(client):
     assert client.post("/api/password", json=VOCE).status_code == 500
     assert mostra(client).status_code == 500
     assert f.read_text() == "[{rotto"
+
+
+def test_l_ap_con_la_sua_password_non_risulta_condiviso(client):
+    main.ctx["aps"]["ap-uno"].password = "solo-sua"
+    v = next(v for v in mostra(client).json()["note"] if v["indirizzo"] == "198.51.100.21")
+    assert (v["password"], v["uso"]) == ("solo-sua", "servizio")

@@ -15,7 +15,8 @@ Treat the machine that runs it, and its `.env`, like the router itself.
 - The "Add an access point" script contains the OpenWISP shared secret and the AP user password. It is valid for
   30 minutes, once, and its first download is not TLS-verified (the AP does not know the CA yet; the SHA-256 in
   the command protects its integrity, not its secrecy).
-- Device passwords are stored in clear text in `.env` and `data/` (`password.json`, `credenziali.json`): whoever reads those
+- Each access point managed by OpenWISP has its own password for the owlnest user. That user may change only its own password.
+- Device passwords are stored in clear text in `.env` and `data/` (`password.json`, `ap_password.json`, `credenziali.json`): whoever reads those
   files or their backups has them. The *Password* page shows them after a fresh TOTP code. The owlnest admin password is
   stored only as a hash and cannot be shown.
 - The optional probe (`tools/installa_sonda.sh`) runs as root on the Docker host and uses the saved device logins. Its

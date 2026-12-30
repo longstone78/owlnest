@@ -22,7 +22,7 @@ def leggi(p: Path) -> list[dict]:
     return v
 
 
-def _scrivi(p: Path, voci: list[dict]) -> None:
+def scrivi(p: Path, voci: list | dict) -> None:
     tmp = p.with_name(p.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -57,7 +57,7 @@ def salva(p: Path, voce: dict, vid: str = "") -> str:
             raise ValueError("troppe password salvate")
         vid = secrets.token_hex(6)
         voci.append({"id": vid, **voce})
-    _scrivi(p, voci)
+    scrivi(p, voci)
     return vid
 
 
@@ -67,5 +67,5 @@ def elimina(p: Path, vid: str) -> str:
     nome = next((v["nome"] for v in voci if v["id"] == vid), None)
     if nome is None:
         raise KeyError(vid)
-    _scrivi(p, [v for v in voci if v["id"] != vid])
+    scrivi(p, [v for v in voci if v["id"] != vid])
     return nome

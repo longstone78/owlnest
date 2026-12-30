@@ -732,7 +732,7 @@ document.addEventListener("click", (ev) => {
 
 // --- password degli apparati: arrivano solo dopo un codice 2FA, restano in memoria 3 minuti e mai nella pagina chiusa ---
 let pwd = null, pwdTimer = null;
-const PWD_USI = { api: "chiave e segreto API, non l'accesso alla pagina", servizio: "utente creato per owlnest, non root", ssh: "accesso SSH", snmp: "community SNMP", web: "accesso web" };
+const PWD_USI = { api: "chiave e segreto API, non l'accesso alla pagina", servizio: "utente creato per owlnest, non root", condivisa: "utente creato per owlnest, non root: password ancora uguale su più access point", ssh: "accesso SSH", snmp: "community SNMP", web: "accesso web" };
 
 function chiudiPassword() {
   clearTimeout(pwdTimer); pwd = null;
