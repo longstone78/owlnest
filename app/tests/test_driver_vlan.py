@@ -268,10 +268,12 @@ class Ap:
         mia = self.attesa.get(sid, self.rete)
         if metodo == "get":
             return {"values": copy.deepcopy(mia)}
-        if metodo in ("delete", "add"):
+        if metodo in ("delete", "add", "set"):
             mia = self.attesa.setdefault(sid, copy.deepcopy(self.rete))
             if metodo == "delete":
                 del mia[args["section"]]
+            elif metodo == "set":
+                mia[args["section"]].update(args["values"])
             else:
                 self.n += 1
                 mia[f"cfg{self.n}"] = {".type": args["type"], **args["values"]}
@@ -385,3 +387,72 @@ def test_openwrt_mai_piu_raggiungibile_dice_cosa_aveva_la_porta(ap):
         ap.imposta(1, 10, [])
     assert "RIPRISTINO NON VERIFICATO" in str(e.value) and "VLAN 1 senza tag e 10, 20 con tag" in str(e.value)
     assert len(str(e.value)) <= 200 and ap.ora.t < 60
+
+
+@pytest.fixture
+def ap_senza_vlan(ap):
+    """Come AP nuovo: ponte che non filtra, indirizzo e Wi-Fi sulla rete lan che sta su br-lan. Con il filtro acceso risponde solo se lan passa su br-lan.1 e il cavo (lan2) resta nella VLAN 1."""
+    for k in ("v1", "v10", "v20"):
+        del ap.rete[k]
+    ap.rete["lan"] = {".type": "interface", "device": "br-lan", "proto": "static"}
+    ap.rete["wan"] = {".type": "interface", "device": "eth1", "proto": "dhcp"}
+    ap.originale = copy.deepcopy(ap.rete)
+
+    def guasto(metodo):
+        v = {x["vlan"]: x["ports"] for x in ap.rete.values() if x[".type"] == "bridge-vlan"}
+        if v and not (ap.rete["lan"]["device"] == "br-lan.1" and "lan2:u*" in v.get("1", [])):
+            raise OSError("timed out")
+    ap.guasto = guasto
+    return ap
+
+
+def test_openwrt_prima_vlan_sposta_la_gestione(ap_senza_vlan):
+    ap = ap_senza_vlan
+    ap.imposta(2, 1, [15])
+    assert ap.dopo_un_minuto() == {1: ["lan1:u*", "lan2:u*", "lan3:u*"], 15: ["lan2:t"]}
+    assert ap.rete["lan"]["device"] == "br-lan.1" and ap.rete["wan"]["device"] == "eth1"
+    ap.imposta(3, 15, [])   # la seconda modifica non risposta niente
+    assert ap.dopo_un_minuto() == {1: ["lan1:u*", "lan2:u*"], 15: ["lan2:t", "lan3:u*"]} and ap.rete["lan"]["device"] == "br-lan.1"
+
+
+def test_openwrt_cavo_fuori_dalla_gestione_torna_da_solo(ap_senza_vlan):
+    with pytest.raises(drivers.ErroreDriver, match="tornato alle VLAN di prima"):
+        ap_senza_vlan.imposta(2, 15, [])
+    assert ap_senza_vlan.rete == ap_senza_vlan.originale
+
+
+def test_openwrt_gestione_non_spostata_non_si_conferma(ap_senza_vlan):
+    ap = ap_senza_vlan
+    ap.guasto = lambda metodo: None
+    ap.altera = lambda rete: {**rete, "lan": {**rete["lan"], "device": "br-lan"}}
+    with pytest.raises(drivers.ErroreDriver, match="interfaccia lan: su br-lan invece di br-lan.1"):
+        ap.imposta(2, 1, [15])
+    assert ap.rete == ap.originale
+
+
+def test_openwrt_restano_opzioni_e_porte_non_numerate(ap):
+    ap.rete["v20"].update({"local": "0", "ports": ["lan1:t", "usb0:t"]})
+    ap.imposta(2, 1, [20])
+    v = next(x for x in ap.rete.values() if x.get("vlan") == "20")
+    assert v["local"] == "0" and v["ports"] == ["lan1:t", "lan2:t", "usb0:t"]
+
+
+def test_openwrt_senza_permesso_dice_cosa_fare(ap):
+    def guasto(metodo):
+        if metodo in ("add", "delete", "set"):
+            raise drivers.ErroreDriver(f"ubus uci.{metodo}: codice 6")
+    ap.guasto = guasto
+    with pytest.raises(drivers.ErroreDriver, match="non ha il permesso.*ap/permesso-vlan.sh root@192.0.2.1") as e:
+        ap.imposta(2, 10, [])
+    assert len(str(e.value)) <= 200 and ap.rete == ap.originale
+
+
+def test_acl_basta_per_le_vlan():
+    """Ogni metodo uci che il driver chiama e' permesso dai gruppi read e vlan."""
+    import json
+    import re
+    radice = Path(__file__).parents[2]
+    acl = json.loads((radice / "app/owlnest/owlnest.acl.json").read_text())
+    usati = set(re.findall(r'"uci", "(\w+)"', (radice / "tools/drivers/openwrt.py").read_text()))
+    assert usati <= set(acl["owlnest-vlan"]["write"]["ubus"]["uci"]) | set(acl["owlnest-read"]["read"]["ubus"]["uci"])
+    assert acl["owlnest-vlan"]["write"]["uci"] == ["network"]
