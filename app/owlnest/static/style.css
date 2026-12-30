@@ -118,6 +118,7 @@ select { font: inherit; padding: 8px; border: 1px solid var(--line); border-radi
 .modulo { display: grid; gap: 10px; }
 .modulo label { display: grid; gap: 4px; font-size: .88rem; color: var(--muted); }
 .qr.piccolo { width: 150px; }
+#wifi-altre { display: contents; }
 .pw { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
 .card .celle-btn { margin-top: 12px; justify-content: flex-start; }
 #scansione .card { margin-top: 16px; }
@@ -232,3 +233,14 @@ input[type=checkbox]:disabled { filter: grayscale(1); opacity: .4; cursor: not-a
 .legenda li > span { display: block; }
 
 .tab-vlan { width: 100%; font-size: .9rem; } .tab-vlan td, .tab-vlan th { padding: 3px 6px; text-align: left; } .tab-vlan input { width: 6em; padding: 3px 6px; } .tab-vlan .v-tag { width: 9em; }
+
+/* foglio di una rete Wi‑Fi: si vede solo in stampa */
+#foglio { display: none; }
+@media print {
+  .stampa-rete { background: #fff; color: #000; }
+  .stampa-rete > * { display: none !important; }
+  .stampa-rete > #foglio { display: block !important; text-align: center; font-size: 14pt; }
+  #foglio h1 { font-size: 32pt; margin: 0 0 8mm; overflow-wrap: anywhere; }
+  #foglio img { width: 90mm; height: 90mm; }
+  #foglio .codice { font: 700 22pt ui-monospace, monospace; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+}
