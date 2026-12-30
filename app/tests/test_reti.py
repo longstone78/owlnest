@@ -10,7 +10,7 @@ def test_nomi_entro_15_e_lettura():
     c = reti.costruisci("Ospiti", "password123", 4094, True)
     nomi = [i["name"] for i in c["interfaces"]]
     assert all(len("br-" + nomi[0]) <= 15 and len(n) <= 15 for n in nomi) and len(set(nomi)) == 3
-    assert reti.leggi({"id": "x", "config": c}) == {"id": "x", "ssid": "Ospiti", "vlan": 4094, "isola": True,
+    assert reti.leggi({"id": "x", "config": c}) == {"id": "x", "ssid": "Ospiti", "vlan": 4094, "isola": True, "roaming": True,
                                                   "nascosta": False, "sicurezza": "wpa2", "banda": ""}
 
 
@@ -90,7 +90,7 @@ def test_api_reti_e_assegnazione(monkeypatch):
     r = asyncio.run(main.api_reti(None))
     assert r["ap"][0]["reti"] == ["r"] and r["fisse"] == [{"ssid": "Casa", "tipo": "casa", "ap": ["ap1"]},
                                                      {"ssid": None, "tipo": "ospiti", "ap": [], "attiva": False}]
-    assert r["altre"] == [{"ssid": "solo-locale", "ap": {"ap1": True}}]
+    assert r["altre"] == [{"ssid": "solo-locale", "ap": {"ap1": True}, "roaming": None}]
     assert "password123" not in str(r)
 
 
@@ -230,7 +230,7 @@ def test_importa_una_rete_con_una_password_per_vlan():
     ow.c = ow
     asyncio.run(reti.salva(ow, d, "o", None, senza_vlan=True))
     t = {"id": "t", **mandati[0]}
-    assert reti.leggi(t) == {"id": "t", "ssid": "Sedi", "vlan": None, "vlans": [10, 20, 30], "isola": False,
+    assert reti.leggi(t) == {"id": "t", "ssid": "Sedi", "vlan": None, "vlans": [10, 20, 30], "isola": False, "roaming": True,
                              "nascosta": False, "sicurezza": "wpa2", "banda": "2g"}
     assert reti.chiavi_di(t) == d["chiavi"]
     r = reti.accessi([{"nome": "ap", "sezioni": {}, "assegnati": ["t"], "bande": {"Sedi": {"radio0": {"acceso": True}}}}], [t], set())
@@ -484,3 +484,123 @@ def test_banda_assegna_in_un_colpo_solo_e_l_ultima_spenta_toglie_il_template(mon
     asyncio.run(main.api_reti_banda(Richiesta("radio1", False)))
     asyncio.run(main.api_reti_banda(Richiesta("radio0", False)))
     assert scritture[-1] == ({g0: None, g1: None}, [])
+
+
+ACCESO = {"radio0": {"acceso": True, "fissa": False}}
+
+
+def _ap(nome, ssid, sezioni=None, assegnati=(), rete=None, config_ap=None):
+    return {"nome": nome, "id": f"id-{nome}", "sezioni": sezioni or {}, "rete": rete or {}, "config": {"config": config_ap or {}},
+            "assegnati": list(assegnati), "bande": {ssid: ACCESO}}
+
+
+def _a_mano(**cambia):
+    return {"default_radio0": {".type": "wifi-iface", "device": "radio0", "mode": "ap", "ssid": "Casa2", "network": "lan",
+                               "encryption": "sae-mixed", "key": "password123", **cambia}}
+
+
+class _Scritti:
+    """Un OpenWISP finto che ricorda la configurazione scritta su template e AP."""
+    def __init__(self, voci=()):
+        self.c, self.modelli, self.ap, self.voci = self, {}, {}, list(voci)
+
+    async def imposta_config_template(self, i, cfg):
+        self.modelli[i] = cfg
+
+    async def get(self, path):
+        return _R({"config": {"backend": "b", "templates": ["t"], "context": {}, "config": {"network": [1], "wireless": self.voci}}})
+
+    async def patch(self, path, json):
+        self.ap[path.split("/")[2]] = json["config"]["config"]
+        return _R(json)
+
+
+def _modello(sicurezza, roaming=True):
+    o = {"nascosta": False, "sicurezza": sicurezza, "banda": "", "roaming": roaming}
+    return {"id": "t", "config": reti.applica_opzioni(reti.costruisci("Casa2", "password123", None, False), o)}
+
+
+def test_roaming_tra_il_template_e_una_rete_fatta_a_mano():
+    """Il caso vero: un AP ha la rete dal template (802.11r spento da una versione vecchia), l'altro nella sua configurazione."""
+    t = _modello("wpa2/3", roaming=False)
+    voci = [{"config_name": "wifi-iface", "config_value": "default_radio0", "disabled": "0"}]
+    ap = [_ap("sala", "Casa2", assegnati=["t"]), _ap("lab", "Casa2", _a_mano(), config_ap={"wireless": voci})]
+    p = reti.piano_roaming("Casa2", ap, [t])
+    assert p["possibile"] and not p["attivo"] and p["ap"] == ["sala", "lab"] and p["esclusi"] == []
+    ow = _Scritti(voci)
+    asyncio.run(reti.imposta_roaming(ow, p, True))
+    w = ow.modelli["t"]["interfaces"][0]["wireless"]
+    assert w["ieee80211r"] is True and w["ft_psk_generate_local"] is False
+    scritta = ow.ap["id-lab"]["wireless"][0]
+    assert scritta == {"config_name": "wifi-iface", "config_value": "default_radio0", "disabled": "0", "ieee80211r": "1",
+                       "mobility_domain": w["mobility_domain"], "ft_over_ds": "0", "ft_psk_generate_local": "0"}
+    assert ow.ap["id-lab"]["network"] == [1]
+    # scritto in OpenWISP conta come fatto, anche se l'AP non l'ha ancora applicato
+    ap[1]["config"]["config"] = ow.ap["id-lab"]
+    fatto = reti.piano_roaming("Casa2", ap, [{"id": "t", "config": ow.modelli["t"]}])
+    assert fatto["attivo"] and not fatto["scritture"]
+    asyncio.run(reti.imposta_roaming(ow, fatto, False))
+    assert ow.modelli["t"]["interfaces"][0]["wireless"]["ieee80211r"] is False
+    assert ow.ap["id-lab"]["wireless"][0]["ieee80211r"] == "0" and ow.ap["id-lab"]["wireless"][0]["disabled"] == "0"
+
+
+def test_roaming_solo_tra_reti_davvero_uguali():
+    t = _modello("wpa2/3")
+    assert reti.piano_roaming("Casa2", [_ap("sala", "Casa2", assegnati=["t"])], [t]) is None  # un AP solo
+    for cambia in ({"key": "un-altra-password"}, {"encryption": "psk2"}, {"network": "altra"}, {"encryption": "none", "key": ""}):
+        p = reti.piano_roaming("Casa2", [_ap("sala", "Casa2", assegnati=["t"]), _ap("lab", "Casa2", _a_mano(**cambia))], [t])
+        assert not p["possibile"] and p["esclusi"] == ["lab"] and not p["scritture"]
+    # senza template: due copie fatte a mano, e una terza diversa che resta com'e'
+    p = reti.piano_roaming("Casa2", [_ap("a", "Casa2", _a_mano()), _ap("x", "Casa2", _a_mano(key="diversa-123")), _ap("b", "Casa2", _a_mano())], [])
+    assert p["ap"] == ["a", "b"] and p["esclusi"] == ["x"] and set(p["scritture"]) == {"id-a", "id-b"}
+
+
+def test_roaming_con_una_password_per_vlan():
+    w, n = _ap_con_password_per_vlan()
+    chiavi = {v: f"password-{v}" for v in (10, 20, 30)}
+    o = {"nascosta": False, "sicurezza": "wpa2", "banda": "", "isola": False}
+    t = {"id": "t", "config": reti.costruisci_multi("Sedi", chiavi, o)}
+    voce = next(x for x in t["config"]["wireless"] if x["config_name"] == "wifi-iface")
+    assert voce["ieee80211r"] == voce["ft_psk_generate_local"] == "1"
+    p = reti.piano_roaming("Sedi", [_ap("a", "Sedi", assegnati=["t"]), _ap("b", "Sedi", w, rete=n)], [t])
+    assert p["possibile"] and p["scritture"]["id-b"] == {"multi": reti.opzioni_roaming(voce["mobility_domain"], "wpa2")}
+    # spento resta spento anche modificando la rete
+    ow = _Scritti()
+    asyncio.run(reti.imposta_roaming(ow, p, False))
+    spenta = {"id": "t", "config": ow.modelli["t"]}
+    assert reti.leggi(spenta)["roaming"] is False and reti.chiavi_di(spenta) == chiavi
+
+
+def test_accendere_su_un_secondo_ap_accende_802_11r(monkeypatch):
+    from owlnest import main
+    ow = _Scritti()
+
+    async def tutti(path):
+        return [{**_modello("wpa2/3", roaming=False), "name": f"{reti.PREFISSO}Casa2"}]
+
+    async def templates_di(ow, d):
+        return {"config": {}}, ["t"] if d == "sala" else []
+
+    async def lette(nome):
+        return {}, {} if nome == "sala" else _a_mano()
+
+    ow._tutti = tutti
+    monkeypatch.setattr(reti, "templates_di", templates_di)
+    monkeypatch.setattr(main, "_wireless_o_niente", lette)
+    monkeypatch.setattr(main, "_ap_openwisp", lambda: [(n, {"id": n, "config": "applied"}) for n in ("sala", "lab")])
+    scritti = []
+
+    async def scrivi_ap(ow, i, scelte, templates=None, opzioni=None):
+        scritti.append((i, opzioni))
+
+    monkeypatch.setattr(reti, "scrivi_ap", scrivi_ap)
+    dettagli = {}
+    asyncio.run(main._roaming_dopo(ow, "Casa2", dettagli))
+    assert dettagli == {"802.11r": ["sala", "lab"]} and reti.leggi({"id": "t", "config": ow.modelli["t"]})["roaming"]
+    assert [i for i, _ in scritti] == ["lab"]
+
+
+def test_una_rete_spenta_a_mano_resta_spenta_se_owlnest_ci_scrive_altro():
+    cfg = {"config": {"wireless": [{"config_name": "wifi-iface", "config_value": "r0", "ieee80211r": "1"}]}}
+    assert reti.locali({"r0": {"ssid": "X", "disabled": "1"}}, cfg)["X"]["accesa"] is False
+    assert not reti.stato_radio({"r0": {"ssid": "X", "device": "radio0", "disabled": "1"}}, cfg, [], [])["X"]["radio0"]["acceso"]

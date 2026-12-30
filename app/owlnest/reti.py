@@ -6,18 +6,25 @@ non in variabili: OpenWISP unisce i default_values di tutti i template di un AP.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
+from collections import Counter
 
 from . import config
 from .azioni import ErroreAzione
-from .wifi import BANDE, applica_opzioni, leggi_opzioni, valida_chiave, valida_opzioni, valida_ssid
+from .wifi import BANDE, applica_opzioni, leggi_opzioni, roaming_veloce, valida_chiave, valida_opzioni, valida_ssid
 
 PREFISSO = f"{config.ident()} Rete: "
 
 
 def _base(vlan: int) -> str:
     return f"{config.ident_var()[:8]}{vlan}"  # br-<base> non supera i 15 caratteri di Linux
+
+
+def dominio(ssid: str, vlan: int | None) -> str:
+    """Il mobility domain di 802.11r: lo stesso su tutti gli AP che trasmettono la rete."""
+    return f"{0x1000 + vlan:04x}" if vlan else hashlib.sha256(ssid.encode()).hexdigest()[:4]
 
 
 def valida_vlan(v) -> int:
@@ -39,10 +46,17 @@ def costruisci(ssid: str, chiave: str, vlan: int | None, isola: bool) -> dict:
         "mode": "access_point", "ssid": ssid, "radio": f"radio{i}", "network": [net if vlan else "lan"], "isolate": bool(isola),
         "encryption": {"protocol": "wpa2_personal", "cipher": "ccmp", "key": chiave},
         "ieee80211r": True, "ft_psk_generate_local": True, "ft_over_ds": False,
-        "mobility_domain": f"{0x1000 + vlan:04x}" if vlan else impronta[:4]}} for i in (0, 1)]
+        "mobility_domain": dominio(ssid, vlan)}} for i in (0, 1)]
     if not vlan:
         return {"interfaces": radio}
     return {"interfaces": [{"name": net, "type": "bridge", "network": net, "bridge_members": [f"br-lan.{vlan}"]}, *radio]}
+
+
+def opzioni_roaming(dom: str, sicurezza: str, acceso: bool = True) -> dict[str, str]:
+    """802.11r come opzioni UCI di una sezione wifi-iface (vedi wifi.roaming_veloce)."""
+    if not acceso:
+        return {"ieee80211r": "0"}
+    return {"ieee80211r": "1", "mobility_domain": dom, "ft_over_ds": "0", "ft_psk_generate_local": "1" if sicurezza == "wpa2" else "0"}
 
 
 def costruisci_multi(ssid: str, chiavi: dict[int, str], o: dict) -> dict:
@@ -57,6 +71,7 @@ def costruisci_multi(ssid: str, chiavi: dict[int, str], o: dict) -> dict:
         voci.append({"config_name": "wifi-iface", "config_value": sez, "device": f"radio{i}", "mode": "ap", "ssid": ssid,
                      # l'interfaccia di ogni VLAN si chiama <ifname>-<name>: in tutto al massimo 15 caratteri
                      "ifname": f"m{impronta[:4]}{i}", "encryption": "psk2+ccmp", "dynamic_vlan": "1",
+                     **opzioni_roaming(dominio(ssid, None), "wpa2", o.get("roaming", True)),
                      "hidden": "1" if o["nascosta"] else "0", "isolate": "1" if o["isola"] else "0",
                      "disabled": "1" if f"radio{i}" in BANDE[o["banda"]] else "0"})
         for v, chiave in chiavi.items():
@@ -82,12 +97,13 @@ def leggi(t: dict) -> dict:
         spente = {x["device"] for x in multi if x.get("disabled") == "1"}
         return {"id": t["id"], "ssid": multi[0]["ssid"], "vlan": None, "vlans": sorted(chiavi_di(t)),
                 "isola": multi[0].get("isolate") == "1", "nascosta": multi[0].get("hidden") == "1", "sicurezza": "wpa2",
+                "roaming": multi[0].get("ieee80211r") == "1",
                 "banda": next((k for k, v in BANDE.items() if set(v) == spente), "")}
     ifs = (t.get("config") or {}).get("interfaces", [])
     ponte = next((i for i in ifs if i.get("type") == "bridge"), None)
     w = next(i for i in ifs if i.get("type") == "wireless")["wireless"]
     return {"id": t["id"], "ssid": w["ssid"], "vlan": int(ponte["bridge_members"][0].rsplit(".", 1)[1]) if ponte else None,
-            "isola": bool(w.get("isolate")), **leggi_opzioni(t["config"])}
+            "isola": bool(w.get("isolate")), "roaming": bool(w.get("ieee80211r")), **leggi_opzioni(t["config"])}
 
 
 def chiave_di(t: dict) -> str:
@@ -163,6 +179,7 @@ async def salva(ow, dati: dict, organizzazione: str, rid: str | None, senza_vlan
         raise ErroreAzione("Serve una password Wi‑Fi")
     chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else chiave_di(vecchio)
     opzioni = valida_opzioni(dati, leggi_opzioni(vecchio["config"] if vecchio else {}))
+    opzioni["roaming"] = leggi(vecchio)["roaming"] if vecchio else True  # si cambia con imposta_roaming
     for t in esistenti:
         r = leggi(t)
         if t["id"] != rid and ((vlan and r["vlan"] == vlan) or r["ssid"] == ssid):
@@ -183,8 +200,8 @@ async def _salva_multi(ow, dati: dict, organizzazione: str, vecchio: dict | None
     if any(t is not vecchio and leggi(t)["ssid"] == ssid for t in esistenti):
         raise ErroreAzione(f"C'è già una rete con questo nome: {ssid}")
     chiavi = chiavi_di(vecchio) if vecchio else {valida_vlan(v): valida_chiave(k) for v, k in dati["chiavi"].items()}
-    prima = leggi(vecchio) if vecchio else {"nascosta": False, "sicurezza": "wpa2", "banda": "", "isola": False}
-    opzioni = {**valida_opzioni(dati, prima), "isola": bool(dati.get("isola", prima["isola"]))}
+    prima = leggi(vecchio) if vecchio else {"nascosta": False, "sicurezza": "wpa2", "banda": "", "isola": False, "roaming": True}
+    opzioni = {**valida_opzioni(dati, prima), "isola": bool(dati.get("isola", prima["isola"])), "roaming": prima["roaming"]}
     corpo = {"name": f"{PREFISSO}{ssid}", "organization": organizzazione, "type": "generic",
              "backend": "netjsonconfig.OpenWrt", "default": False, "required": False,
              "config": costruisci_multi(ssid, chiavi, opzioni), "default_values": {}}
@@ -243,7 +260,7 @@ def locali(sezioni: dict, config_ap: dict) -> dict[str, dict]:
     """SSID configurati sull'AP: {ssid: {"sezioni": [...], "accesa": bool}}. Vale la scelta già scritta in
     OpenWISP, anche se l'AP non l'ha ancora applicata."""
     scelte = {x.get("config_value"): x.get("disabled") for x in ((config_ap or {}).get("config") or {}).get("wireless", [])
-              if x.get("config_name") == "wifi-iface"}
+              if x.get("config_name") == "wifi-iface" and "disabled" in x}
     out: dict[str, dict] = {}
     for nome, x in sezioni.items():
         if x.get("ssid") and x.get("mode", "ap") == "ap":
@@ -266,7 +283,7 @@ def stato_radio(sezioni: dict, config_ap: dict, modelli: list[dict], assegnati: 
     """{ssid: {radio: {"acceso", "fissa"}}} di un AP. Per le sezioni dei template valgono template e scelte
     scritte in OpenWISP, anche prima che l'AP le applichi; "fissa" = spenta dal template (banda esclusa)."""
     scelte = {x.get("config_value"): x.get("disabled") for x in ((config_ap or {}).get("config") or {}).get("wireless", [])
-              if x.get("config_name") == "wifi-iface"}
+              if x.get("config_name") == "wifi-iface" and "disabled" in x}
     mie, tutte = {}, set()
     for t in modelli:
         s = sezioni_template(t)
@@ -342,14 +359,26 @@ def accessi(ap: list[dict], modelli: list[dict], escluse: set) -> list[dict]:
     return sorted(out.values(), key=lambda v: (v["ssid"].lower(), v["vlan"] or 0, v["ap"]))
 
 
-async def scrivi_ap(ow, device_id: str, scelte: dict[str, str | None], templates: list[str] | None = None) -> None:
+async def scrivi_ap(ow, device_id: str, scelte: dict[str, str | None], templates: list[str] | None = None,
+                    opzioni: dict[str, dict[str, str]] | None = None) -> None:
     """Un'unica modifica all'AP: per ogni sezione wifi-iface "disabled" 0/1, o None per togliere la scelta;
-    e, se dati, i template. Le sezioni wifi-device (radio) restano come sono."""
+    e, se dati, i template e altre opzioni delle sezioni. Il resto della configurazione resta com'è."""
+    nuove = {n: {"disabled": v} for n, v in scelte.items()}
+    for n, x in (opzioni or {}).items():
+        nuove[n] = {**nuove.get(n, {}), **x}
     c, attuali = await templates_di(ow, device_id)
     voluti = attuali if templates is None else templates
     cfg = dict(c.get("config") or {})
-    voci = [x for x in cfg.pop("wireless", []) if not (x.get("config_name") == "wifi-iface" and x.get("config_value") in scelte)]
-    voci += [{"config_name": "wifi-iface", "config_value": n, "disabled": v} for n, v in scelte.items() if v is not None]
+    voci, prima = [], {}
+    for x in cfg.pop("wireless", []):
+        if x.get("config_name") == "wifi-iface" and x.get("config_value") in nuove:
+            prima[x["config_value"]] = x
+        else:
+            voci.append(x)
+    for n, x in nuove.items():
+        voce = {k: v for k, v in {**prima.get(n, {}), "config_name": "wifi-iface", "config_value": n, **x}.items() if v is not None}
+        if len(voce) > 2:
+            voci.append(voce)
     if voci:
         cfg["wireless"] = voci
     r = await ow.c.patch(f"controller/device/{device_id}/", json={"config": {
@@ -358,6 +387,90 @@ async def scrivi_ap(ow, device_id: str, scelte: dict[str, str | None], templates
         raise ErroreAzione(f"OpenWISP ha rifiutato la modifica (errore {r.status_code})")
     if sorted(r.json()["config"]["templates"]) != sorted(voluti):
         raise ErroreAzione("OpenWISP ha cambiato i template dell'access point: controllali subito")
+
+
+def _firma_modello(t: dict) -> tuple:
+    r = leggi(t)
+    return r["sicurezza"], tuple(sorted((v or r["vlan"] or 0, k) for v, k in chiavi_di(t).items()))
+
+
+def _firma_sezione(sezioni: dict, nome: str, rete: dict) -> tuple | None:
+    """Sicurezza, VLAN e password di una sezione wifi-iface; None se owlnest non le sa leggere."""
+    altre = {n: x for n, x in sezioni.items() if x.get(".type") in ("wifi-vlan", "wifi-station")}
+    try:
+        d = da_uci({nome: sezioni[nome], **altre}, sezioni[nome]["ssid"], rete)
+    except ErroreAzione:
+        return None
+    chiavi = d.get("chiavi") or {d["vlan"]: d["chiave"]}
+    return d["sicurezza"], tuple(sorted((v or 0, k) for v, k in chiavi.items()))
+
+
+def piano_roaming(ssid: str, ap: list[dict], modelli: list[dict]) -> dict | None:
+    """802.11r per una rete accesa su più AP: a che punto è e che cosa manca. None se la trasmette un solo AP.
+
+    ap: [{"nome", "id", "sezioni", "rete", "config", "assegnati", "bande"}]. Vale solo tra AP con la stessa password,
+    sicurezza e VLAN: gli altri finiscono in "esclusi" e non si toccano. La rete può venire dal template di owlnest o
+    essere configurata sull'AP: in quel caso le opzioni si aggiungono alle sue sezioni ("scritture": {id: {sezione: opzioni}})."""
+    modello = next((t for t in modelli if leggi(t)["ssid"] == ssid), None)
+    da_template, sezioni_di, firme = [], {}, Counter()
+    accesi = []
+    for a in ap:
+        accese = {r for r, v in a["bande"].get(ssid, {}).items() if v["acceso"]}
+        if not accese:
+            continue
+        accesi.append(a)
+        if modello and modello["id"] in a["assegnati"]:
+            da_template.append(a)
+            continue
+        scelte = {x.get("config_value"): x for x in ((a["config"] or {}).get("config") or {}).get("wireless", [])
+                  if x.get("config_name") == "wifi-iface"}
+        unite = {n: {**x, **scelte.get(n, {})} for n, x in a["sezioni"].items()}
+        mie = {n: x for n, x in unite.items() if x.get("ssid") == ssid and x.get("mode", "ap") == "ap" and x.get("device") in accese
+               and x.get("disabled") != "1"}
+        # sezioni senza nome (cfg…): OpenWISP non le può indicare. Quelle dei template di owlnest si cambiano nel template
+        sezioni_di[a["id"]] = {n: (None if n.startswith(("cfg", f"wifi_{config.ident()}")) else _firma_sezione(unite, n, a["rete"]), x)
+                               for n, x in mie.items()}
+        firme.update({f for f, _ in sezioni_di[a["id"]].values() if f})
+    if len(accesi) < 2:
+        return None
+    firma = _firma_modello(modello) if da_template else firme.most_common(1)[0][0] if firme else None
+    uguali = {i: {n: x for n, (f, x) in s.items() if f and f == firma} for i, s in sezioni_di.items()}
+    dentro = [a for a in accesi if a in da_template or uguali[a["id"]]]
+    esclusi = [a["nome"] for a in accesi if a not in dentro or len(uguali.get(a["id"], ())) < len(sezioni_di.get(a["id"], ()))]
+    piano = {"attivo": False, "possibile": len(dentro) > 1, "ap": [a["nome"] for a in dentro], "esclusi": esclusi,
+             "template": None, "scritture": {}, "sezioni": {i: list(s) for i, s in uguali.items() if s}}
+    if not piano["possibile"]:
+        return piano
+    sicurezza, chiavi = firma
+    if da_template:
+        r = leggi(modello)
+        dom = dominio(ssid, r["vlan"])
+        piano["template"] = modello
+        spento = not r["roaming"]
+    else:
+        dom, spento = dominio(ssid, chiavi[0][0] if len(chiavi) == 1 else None), False
+    voluto = opzioni_roaming(dom, sicurezza)
+    piano["scritture"] = {i: {n: voluto for n in s} for i, s in uguali.items()
+                          if any(str(x.get(k)) != v for x in s.values() for k, v in voluto.items())}
+    piano["attivo"] = not spento and not piano["scritture"]
+    return piano
+
+
+async def imposta_roaming(ow, piano: dict, acceso: bool) -> None:
+    """Accende 802.11r dove manca, o lo spegne su tutti gli AP della rete."""
+    t = piano["template"]
+    if t and leggi(t)["roaming"] != acceso:
+        cfg = copy.deepcopy(t["config"])
+        for i in cfg.get("interfaces", []):
+            if i.get("type") == "wireless":
+                roaming_veloce(i["wireless"], acceso)
+        for x in cfg.get("wireless", []):
+            if x.get("config_name") == "wifi-iface":
+                x.update(opzioni_roaming(dominio(x["ssid"], None), "wpa2", acceso))
+        await ow.imposta_config_template(t["id"], cfg)
+    scritture = piano["scritture"] if acceso else {i: {n: opzioni_roaming("", "", False) for n in s} for i, s in piano["sezioni"].items()}
+    for i, opzioni in scritture.items():
+        await scrivi_ap(ow, i, {}, opzioni=opzioni)
 
 
 async def elimina(ow, template_id: str, device_ids: list[str]) -> None:

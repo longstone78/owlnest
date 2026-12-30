@@ -81,9 +81,16 @@ def applica_opzioni(cfg: dict, o: dict) -> dict:
                 dove.pop(chiave, None)
             else:
                 dove[chiave] = valore
-        if "mobility_domain" in w:  # il roaming veloce qui è configurato solo per WPA2
-            w["ieee80211r"] = o["sicurezza"] == "wpa2"
+        if "mobility_domain" in w:
+            roaming_veloce(w, o.get("roaming", True))
     return cfg
+
+
+def roaming_veloce(w: dict, acceso: bool) -> None:
+    """802.11r su una rete netjsonconfig. Con WPA2 ogni AP ricava le chiavi dalla password; con WPA3 non può, e
+    OpenWrt le fa passare da un AP all'altro cifrate con dominio e password, che devono quindi essere uguali."""
+    w["ieee80211r"] = acceso
+    w["ft_psk_generate_local"] = w["encryption"]["protocol"] == "wpa2_personal"
 
 
 CAMPI_RADIO = ("channel", "htmode", "txpower")

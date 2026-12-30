@@ -32,6 +32,15 @@ Remove the template from the device in OpenWISP to take the permission back. Wit
 ap/permesso-vlan.sh root@192.168.1.11
 ```
 
+## Fast roaming (802.11r)
+
+When the same network is on for two or more access points, owlnest turns on 802.11r by itself, so a device moves from one to the
+other without repeating the whole login. It works with WPA2, WPA2+WPA3, WPA3 and with one password per VLAN, and also when one of the
+access points has the network in its own configuration instead of the owlnest template: owlnest then adds the 802.11r options to that
+section through OpenWISP and leaves the rest alone. Password, security and VLAN must be the same, otherwise that access point is left out.
+For networks that were already on, and to turn it off (some old devices do not join 802.11r networks), use the button in the
+network table. With WPA3 the access points must reach each other on the network the Wi-Fi is bridged to.
+
 ## VLANs of the ports
 
 The first change on an AP without VLANs turns on VLAN filtering on `br-lan`: every port stays on VLAN 1 without tag,
