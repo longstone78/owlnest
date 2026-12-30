@@ -27,4 +27,11 @@ un driver scritto da un LLM resta una bozza finche' una persona non lo ha letto 
 
 ## Scrivere le VLAN di una porta (opzionale)
 
-Il driver che lo supporta espone `imposta_porta(ip, cred, porta, pvid, tagged)`: `pvid` = VLAN senza tag, `tagged` = VLAN con tag. Usa `piano_porta()` di `__init__.py`, rilegge lo stato e alza `ErroreDriver` se la lettura non conferma. Il pannello la chiama solo se `scrive_vlan` è vero.
+Il driver che lo supporta espone `imposta_porta(ip, cred, porta, pvid, tagged)`: `pvid` = VLAN senza tag, `tagged` = VLAN con tag. Il pannello la chiama solo se `scrive_vlan` è vero.
+
+Dopo la scrittura si rilegge lo stato e si confronta tutto (PVID, VLAN senza tag, VLAN con tag, anche delle altre porte). Se non coincide si torna allo stato di prima e si alza `ErroreDriver` dicendo com'è rimasto l'apparato:
+
+- apparato senza un ripristino proprio (Zyxel, Netgear): usa `scrivi_e_verifica()` di `__init__.py`, che riscrive lo stato di prima e lo ricontrolla. Se la modifica ha tagliato fuori l'apparato non può farlo: l'errore riporta le VLAN che la porta aveva;
+- apparato con ripristino a tempo (OpenWrt): si conferma solo dopo il confronto, usando `piano_porta()` e `differenze()`.
+
+Le prove con apparati simulati sono in `app/tests/test_driver_vlan.py`.

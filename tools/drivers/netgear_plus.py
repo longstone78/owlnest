@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from drivers import ErroreDriver, piano_porta   # noqa: E402
+from drivers import ErroreDriver, scrivi_e_verifica   # noqa: E402
 from sonda_porte import Nsdp       # noqa: E402
 
 MANIFEST = {"nome": "netgear-plus", "descrizione": "Switch Netgear Plus (NSDP, broadcast sulla LAN)", "riconosci": r"netgear|gs10\d", "credenziali": []}
@@ -45,7 +45,7 @@ def _maschera(porte) -> bytes:
 
 
 def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> dict:
-    """VLAN 802.1Q di una porta (serve il motore 802.1Q gia' acceso). La password va inviata in XOR con la chiave dei Netgear Plus. Nessun ripristino automatico: lo stato di prima torna nel risultato."""
+    """VLAN 802.1Q di una porta (serve il motore 802.1Q gia' acceso). La password va inviata in XOR con la chiave dei Netgear Plus. Lo switch non ha un ripristino suo: se la rilettura non conferma si riscrive lo stato di prima (scrivi_e_verifica)."""
     if not cred.get("password"):
         raise ErroreDriver("manca la password dello switch")
     nsdp = Nsdp()
@@ -58,24 +58,29 @@ def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> d
         v = (nsdp._chiedi(mac, [0x2800]) or [{}])[0].get(0x2800, [])
         p = (nsdp._chiedi(mac, [0x3000]) or [{}])[0].get(0x3000, [])
         mask = lambda m: {i + 1 for i in range(8) if m & (0x80 >> i)}
+        if not v or not p:   # risposta UDP persa: preso per "nessuna VLAN" farebbe togliere le altre porte dalle VLAN
+            raise ErroreDriver("lo switch non ha risposto alla lettura delle VLAN")
         return ({int.from_bytes(x[:2], "big"): {"porte": mask(x[2]), "tagged": mask(x[3])} for x in v if len(x) >= 4},
                 {x[0]: int.from_bytes(x[1:3], "big") for x in p if len(x) >= 3})
     vlan, pv = leggi_stato()
     n_porte = len(pv)
+    if n_porte > 8:
+        raise ErroreDriver("si scrivono solo gli switch Netgear Plus fino a 8 porte")
     if not 1 <= porta <= n_porte:
         raise ErroreDriver(f"questo switch ha le porte da 1 a {n_porte}")
-    cambiate, nuovi_pvid = piano_porta(vlan, pv, porta, pvid, tagged)
-    prima = {"vlan": {v: {"porte": sorted(x["porte"]), "tagged": sorted(x["tagged"])} for v, x in vlan.items()}, "pvid": pv}
-    voci = lambda d: [(0x2800, v.to_bytes(2, "big") + _maschera(c["porte"]) + _maschera(c["tagged"])) for v, c in d.items()]
-    aggiunte = {v: c for v, c in cambiate.items() if porta in c["porte"]}
-    tolte = {v: c for v, c in cambiate.items() if v not in aggiunte}
     chiave = b"NtgrSmartSwitchRock"
     pw = bytes(c ^ chiave[i] for i, c in enumerate(cred["password"].encode()))
-    tlvs = [(0x000A, pw), *voci(aggiunte), *([(0x3000, bytes([porta]) + pvid.to_bytes(2, "big"))] if nuovi_pvid else []), *voci(tolte)]
-    r = nsdp._chiedi(mac, tlvs, op=3, dest=ip)   # le scritture si fanno in unicast: in broadcast lo switch non risponde
-    if not r or r[0].get("esito", [b"\0\0"])[0] != b"\0\0":
-        raise ErroreDriver("lo switch ha rifiutato la modifica (password sbagliata?)")
-    vlan2, pv2 = leggi_stato()
-    if pv2.get(porta) != pvid or porta not in vlan2.get(pvid, {}).get("porte", set()):
-        raise ErroreDriver("lo switch ha risposto ok ma la modifica non risulta")
-    return {"prima": prima}
+
+    def applica(cambiate, nuovi_pvid):
+        voci = lambda d: [(0x2800, v.to_bytes(2, "big") + _maschera(c["porte"]) + _maschera(c["tagged"])) for v, c in d.items()]
+        aggiunte = {v: c for v, c in cambiate.items() if porta in c["porte"]}   # prima si entra nelle VLAN nuove, poi si cambia il PVID, poi si esce dalle vecchie
+        tolte = {v: c for v, c in cambiate.items() if v not in aggiunte}
+        tlvs = [(0x000A, pw), *voci(aggiunte), *[(0x3000, bytes([p]) + v.to_bytes(2, "big")) for p, v in nuovi_pvid.items()], *voci(tolte)]
+        r = nsdp._chiedi(mac, tlvs, op=3, dest=ip)   # le scritture si fanno in unicast: in broadcast lo switch non risponde
+        if not r:
+            raise TimeoutError("lo switch non ha risposto alla scrittura")   # non e' un rifiuto: la modifica puo' essere passata
+        if r[0].get("esito", [b"\0\0"])[0] != b"\0\0":
+            raise ErroreDriver("lo switch ha rifiutato la modifica (password sbagliata?)")
+
+    scrivi_e_verifica(vlan, pv, porta, pvid, tagged, applica, leggi_stato)
+    return {"prima": {"vlan": {v: {"porte": sorted(x["porte"]), "tagged": sorted(x["tagged"])} for v, x in vlan.items()}, "pvid": pv}}

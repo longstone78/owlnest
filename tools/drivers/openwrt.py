@@ -3,13 +3,15 @@ import json
 import re
 import ssl
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from drivers import ErroreDriver, piano_porta   # noqa: E402
+from drivers import ErroreDriver, _in_breve, descrivi_porta, differenze, piano_porta   # noqa: E402
 
 MANIFEST = {"nome": "openwrt", "descrizione": "Router e access point OpenWrt (ubus)", "riconosci": r"openwrt|luci", "credenziali": ["utente", "password"]}
+ROLLBACK = 30   # secondi dopo i quali l'AP annulla da solo una modifica non confermata
 
 
 def _ubus_di(ip: str):
@@ -80,7 +82,7 @@ def leggi(ip: str, cred: dict) -> dict:
 
 
 def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> dict:
-    """Riscrive le sezioni bridge-vlan di br-lan. L'AP annulla da solo la modifica dopo 30 secondi se non gli si conferma (ubus uci apply con rollback)."""
+    """Riscrive le sezioni bridge-vlan di br-lan. Si conferma solo se la rilettura coincide con quello che si e' chiesto; altrimenti l'AP torna da solo a prima (ubus uci apply con rollback)."""
     ubus = _ubus_di(ip)
     sid = _entra(ubus, cred)
     dev = ubus(sid, "network.device", "status")
@@ -91,33 +93,65 @@ def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> d
     if not 1 <= porta <= len(m["nomi"]):
         raise ErroreDriver(f"questo apparato ha le porte da 1 a {len(m['nomi'])}")
     cambiate, nuovi = piano_porta(m["vlan"], m["pvid"], porta, pvid, tagged)
+    prima = {"vlan": {v: {"porte": sorted(x["porte"]), "tagged": sorted(x["tagged"])} for v, x in m["vlan"].items()}, "pvid": m["pvid"], "filtrava": m["filtra"]}
+    if not cambiate and not nuovi:
+        return {"prima": prima}
     stato = {**{v: dict(x) for v, x in m["vlan"].items()}, **cambiate}
     pv = {**m["pvid"], **nuovi}
     sezioni = []
     for vid in sorted(stato):
-        porte = [f"{m['nomi'][p - 1]}:" + ("t" if p in stato[vid]["tagged"] else "u*" if pv.get(p) == vid else "u") for p in sorted(stato[vid]["porte"])]
+        porte = [f"{m['nomi'][p - 1]}:" + ("t" if p in stato[vid]["tagged"] else "u") + ("*" if pv.get(p) == vid else "") for p in sorted(stato[vid]["porte"])]
         if porte:
             sezioni.append({"device": "br-lan", "vlan": str(vid), "ports": porte})
-    prima = {"vlan": {v: {"porte": sorted(x["porte"]), "tagged": sorted(x["tagged"])} for v, x in m["vlan"].items()}, "pvid": m["pvid"], "filtrava": m["filtra"]}
     for nome, v in rete.items():
         if v.get(".type") == "bridge-vlan" and v.get("device") == "br-lan":
             ubus(sid, "uci", "delete", {"config": "network", "section": nome})
     for sez in sezioni:
         ubus(sid, "uci", "add", {"config": "network", "type": "bridge-vlan", "values": sez})
-    ubus(sid, "uci", "apply", {"rollback": True, "timeout": 30})
-    import time
-    ok = False
-    for _ in range(8):   # l'AP puo' sparire per qualche secondo mentre applica
+    _applica_e_conferma(ubus, sid, cred, dev, m, stato, pv, porta)
+    return {"prima": prima}
+
+
+def _applica_e_conferma(ubus, sid: str, cred: dict, dev: dict, m: dict, stato: dict, pv: dict, porta: int) -> None:
+    """Applica le modifiche in attesa nella sessione sid e le conferma se la rilettura coincide. Solleva ErroreDriver dicendo com'e' rimasto l'AP."""
+    def confronta():
+        """(differenze da quello che si e' chiesto, True se la configurazione e' quella di prima), da una sessione nuova che non vede le modifiche in attesa."""
+        letto = _modello_vlan((ubus(_entra(ubus, cred), "uci", "get", {"config": "network"}).get("values")) or {}, dev)
+        return (differenze(stato, pv, letto["vlan"], letto["pvid"]),
+                letto["filtra"] == m["filtra"] and not differenze(m["vlan"], m["pvid"], letto["vlan"], letto["pvid"]))
+
+    motivo, errore_apply = "l'AP non e' piu' raggiungibile", ""
+    try:
+        ubus(sid, "uci", "apply", {"rollback": True, "timeout": ROLLBACK})
+    except Exception as e:   # noqa: BLE001 - la rete dell'AP si riavvia e la risposta puo' perdersi: decide la rilettura
+        motivo = errore_apply = str(e)
+    scadenza = time.monotonic() + ROLLBACK
+    while time.monotonic() < scadenza - 3:   # l'AP puo' sparire per qualche secondo mentre applica
         time.sleep(3)
         try:
-            sid2 = _entra(ubus, cred)
-            letto = (ubus(sid2, "uci", "get", {"config": "network"}).get("values")) or {}
-            ok = _modello_vlan(letto, dev)["pvid"].get(porta) == pvid
-            if ok:
-                ubus(sid2, "uci", "confirm")
-            break
-        except ErroreDriver:
+            diff, _ = confronta()
+            if not diff:
+                motivo = "l'AP non ha accettato la conferma"
+                ubus(sid, "uci", "confirm")   # rpcd accetta la conferma solo dalla sessione che ha fatto apply
+                return
+            motivo = errore_apply or _in_breve(diff)
+        except Exception:   # noqa: BLE001
             continue
-    if not ok:
-        raise ErroreDriver("l'AP non e' piu' raggiungibile o non ha accettato: tornera' da solo alla configurazione di prima entro 30 secondi")
-    return {"prima": prima}
+        try:
+            ubus(sid, "uci", "rollback")   # non serve aspettare i 30 secondi
+        except Exception:   # noqa: BLE001 - ci pensa il ripristino automatico
+            pass
+        break
+    fine = scadenza + 15
+    while True:   # il messaggio deve dire com'e' davvero l'AP, non come dovrebbe essere
+        try:
+            diff, come_prima = confronta()
+        except Exception:   # noqa: BLE001
+            diff, come_prima = None, False
+        if come_prima:
+            raise ErroreDriver(f"modifica annullata, l'AP e' tornato alle VLAN di prima: {motivo[:90]}")
+        if diff == [] and time.monotonic() > scadenza + 5:   # il ripristino non e' scattato: la conferma era arrivata, si era persa la risposta
+            return
+        if time.monotonic() >= fine:
+            raise ErroreDriver(f"RIPRISTINO NON VERIFICATO, controlla l'AP. La porta {porta} aveva {descrivi_porta(porta, m['vlan'], m['pvid'])[:70]}. Motivo: {motivo[:60]}")
+        time.sleep(3)
