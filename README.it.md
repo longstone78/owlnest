@@ -23,7 +23,7 @@ Non sostituisce né modifica nessuno di questi sistemi: utilizza solo le loro AP
 | Wi‑Fi | una rete principale su ogni AP (802.11r/k/v), codice QR, rete ospiti isolata dalla LAN; SSID nascosto, WPA2 / WPA2+WPA3 / WPA3, solo 2,4 o 5 GHz | OpenWISP templates |
 | Reti su VLAN | altre reti Wi‑Fi, ognuna sulla propria VLAN, assegnate AP per AP da una matrice. L'AP fa solo da ponte: crea la VLAN dalla pagina VLAN o sul router, e tagga le porte degli switch (i pacchetti con tag si vedono anche sulle altre porte di `br-lan`) | un template OpenWISP per rete |
 | VLAN e DHCP | crea su OPNsense una VLAN con il suo range DHCP e regole firewall che lasciano uscire solo su Internet, e la elimina; cambia il range DHCP della LAN e di quelle VLAN; IPv6 interno per rete (**da provare**) | OPNsense |
-| Access point | canale, larghezza e potenza per radio; client in tempo reale, sposta un client su altro AP/banda (802.11v), disconnetti, scansione canali, riavvio, aggiungi nuovo AP con un comando | ubus (rpcd) |
+| Access point | canale, larghezza e potenza per radio; client in tempo reale, sposta un client su altro AP/banda (802.11v), disconnetti, scansione canali, canale scelto da solo quando la stessa rete è su più AP, riavvio, aggiungi nuovo AP con un comando | ubus (rpcd) |
 | Presenza | ogni dispositivo noto compare in Home Assistant come `device_tracker` (home / not_home, con ritardo), per armare l'allarme quando nessun telefono è in casa. **Da provare** | MQTT discovery |
 | Eventi | collegamenti e scollegamenti Wi‑Fi, avvisi di OpenWISP | OpenWISP monitoring |
 | Diagnosi | controllo in sola lettura del funzionamento e della sicurezza della rete | tutte le sorgenti |

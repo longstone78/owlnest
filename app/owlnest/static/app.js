@@ -1077,6 +1077,7 @@ async function disegnaRadio(nome) {
       ${scelta(k, "txpower", "Potenza (dBm)", [5, 8, 11, 14, 17, 20, 23], x)}`).join("")}
     <button class="btn" type="submit">Applica</button>
     <p class="muted nota">"Non gestito" lascia il valore dell'access point. Il Wi‑Fi di questo AP si riavvia per qualche secondo.</p>
+    <p class="muted nota">Se la stessa rete è accesa su più access point, owlnest sceglie da solo il canale meno disturbato quando è "non gestito". Un canale scelto da te non lo cambia.</p>
     <p class="msg" id="m-radio"></p></form></div>`;
   $("#f-radio").onsubmit = async (ev) => {
     ev.preventDefault();
