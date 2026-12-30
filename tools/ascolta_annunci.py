@@ -5,22 +5,25 @@ Non cambia nessuna configurazione. Legge i frame dell'interfaccia di rete, quind
 quella di un host Proxmox) sente i nomi di tutte le VLAN, anche senza un indirizzo li'. Ogni 5 minuti chiede "chi c'e'?" via mDNS
 nella rete dell'interfaccia; con --vlan lo chiede anche in ogni VLAN mappata su OPNsense, mettendo l'etichetta al frame. L'elenco
 delle VLAN lo scrive owlnest in vlan.json, accanto al file dei nomi (con --invia si legge dalla macchina di owlnest).
+Se accanto c'e' anche da_cercare.json (i dispositivi ancora senza nome), li interroga uno per uno con tools/cerca_nomi.py.
 Gira come root, sulla macchina di owlnest o su un'altra; in questo caso --invia copia il file via ssh.
 
 Uso: ascolta_annunci.py --file data/annunci.json [--interfaccia eth0 ...] [--invia root@192.0.2.10:/opt/owlnest/data/annunci-nodo1.json]
                         [--vlan] [--secondi 60]
-File: {"mac": {"mdns": [nome host], "istanze": [nome del servizio], "dhcp": nome, "ip": ip, "visto": secondi}}
+File: {"mac": {"mdns": [nome host], "istanze": [nome del servizio], "dhcp": nome, "upnp"|"netbios"|"inverso"|"certificato": nome, "ip": ip, "visto": secondi}}
 """
 import argparse, ctypes, json, re, select, shlex, socket, struct, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cerca_nomi import cerca, upnp   # noqa: E402
 from scoperta import dns_domanda, dns_leggi   # noqa: E402
 
 GIORNI = 90          # un nome non piu' sentito da tanto si dimentica
 MAX_MAC = 2000       # e l'elenco non cresce senza fine se qualcuno annuncia MAC inventati
 ETH_P_ALL = 3
 OGNI = 300           # secondi tra una domanda e l'altra
+RIPROVA = 6 * 3600   # prima di richiedere il nome allo stesso indirizzo
 DOMANDE = ("_services._dns-sd._udp.local", "_workstation._tcp.local", "_companion-link._tcp.local", "_rdlink._tcp.local", "_airplay._tcp.local",
            "_googlecast._tcp.local", "_smb._tcp.local", "_ipp._tcp.local", "_http._tcp.local")
 
@@ -143,6 +146,24 @@ def aggiungi(tutti: dict, a: dict, adesso: float) -> bool:
     return nuovo
 
 
+def interroga(p: Path, tutti: dict, provati: dict, adesso: float) -> bool:
+    """Chiede il nome ai dispositivi elencati in da_cercare.json; al massimo 32 per volta. True se ha trovato qualcosa."""
+    try:
+        mancanti = {v["ip"]: v["mac"] for v in json.loads(p.with_name("da_cercare.json").read_text())}
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    ora = [ip for ip, mac in mancanti.items() if adesso - provati.get((ip, mac), 0) > RIPROVA][:32]
+    provati.update({(ip, mancanti[ip]): adesso for ip in ora})
+    trovati = {mancanti[ip]: {**v, "ip": ip} for ip, v in cerca(ora).items()} if ora else {}
+    if adesso - provati.get("upnp", 0) > RIPROVA / 6:
+        provati["upnp"] = adesso
+        for mac, nome in upnp().items():
+            trovati.setdefault(mac, {})["upnp"] = nome
+    for mac, v in trovati.items():
+        tutti.setdefault(mac, {"mdns": [], "istanze": [], "dhcp": "", "ip": "", "visto": 0}).update(v, visto=int(adesso))
+    return bool(trovati)
+
+
 def pulisci(tutti: dict, adesso: float) -> dict:
     vivi = sorted(((m, v) for m, v in tutti.items() if adesso - v["visto"] < GIORNI * 86400), key=lambda x: -x[1]["visto"])
     return dict(vivi[:MAX_MAC])
@@ -189,12 +210,16 @@ def main() -> None:
     except (OSError, ValueError):
         tutti = {}
     socks = [apri(i) for i in o.interfaccia or [predefinita()]]
-    inizio, ultimo, da_salvare, chiesto, vlan = time.time(), 0.0, True, 0.0, []   # il primo salvataggio legge anche l'elenco delle VLAN
+    inizio, ultimo, da_salvare, chiesto, vlan, provati = time.time(), 0.0, True, 0.0, [], {}   # il primo salvataggio legge anche l'elenco delle VLAN
     while not o.secondi or time.time() - inizio < o.secondi:
         if ultimo and time.time() - chiesto > OGNI:
             chiesto, da_salvare = time.time(), True
             for s in socks:
                 chiedi(s, vlan if o.vlan else [])
+            try:
+                interroga(p, tutti, provati, time.time())
+            except Exception as e:   # noqa: BLE001 - una risposta strana non deve fermare l'ascolto
+                print(f"ricerca dei nomi: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         for s in select.select(socks, [], [], 5)[0]:
             if x := leggi_frame(s.recv(65535)):
                 da_salvare |= aggiungi(tutti, x, time.time())

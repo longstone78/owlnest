@@ -153,7 +153,7 @@ async def lifespan(app: FastAPI):
         s = await opn.stato()
         _calcola_traffico(s["traffico"])
         stato["opnsense"] = s
-        _scrivi_vlan()
+        _scrivi_se_cambia("vlan.json", _vlan_mappate())
 
     async def f_opn_disp():
         stato["dispositivi_opn"] = await opn.dispositivi()
@@ -165,11 +165,13 @@ async def lifespan(app: FastAPI):
         # Nomi dal DNS di OPNsense (dnsmasq) per chi non ne ha uno da lease o host statici.
         disp = unisci_dispositivi(**(stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}),
                                   discovery=stato["discovery"], wifi_clients=[])
-        ips = sorted({x["ip"] for x in disp if x["ip"] and x["nome"] in (x["mac"], x["produttore"])})
+        ips = sorted({x["ip"] for x in disp if x["ip"] and nomi_unici.senza_nome(x)})
         nomi = {}
         for i in range(0, len(ips), 20):
             nomi.update(await opn.nomi_inversi(ips[i:i + 20]))
         stato["nomi_dns"] = nomi
+        _scrivi_se_cambia("da_cercare.json", sorted(({"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti()
+                                                     if x["online"] and x["ip"] and nomi_unici.senza_nome(x)), key=lambda x: x["mac"]))
 
     async def f_blocchi():
         await allinea_blocchi()
@@ -398,11 +400,11 @@ def _vlan_mappate() -> list[dict]:
     return sorted(out, key=lambda v: v["tag"])
 
 
-def _scrivi_vlan() -> None:
-    """vlan.json per tools/ascolta_annunci.py: si riscrive solo quando cambia."""
-    p, v = _porte_file("vlan.json"), _vlan_mappate()
+def _scrivi_se_cambia(nome: str, v) -> None:
+    """File per tools/ascolta_annunci.py: vlan.json (dove chiedere) e da_cercare.json (a chi manca ancora un nome)."""
+    p = _porte_file(nome)
     if _json_o_none(p) != v:
-        tmp = p.with_name("vlan.json.tmp")
+        tmp = p.with_name(nome + ".tmp")
         tmp.write_text(json.dumps(v))
         tmp.replace(p)
 
@@ -429,8 +431,8 @@ def _nomi_scelti() -> tuple[dict, dict, dict]:
 _annunci_letti: dict = {"firma": None, "nomi": {}}
 
 
-def _annunci() -> dict[str, str]:
-    """{mac: nome annunciato}; i file si rileggono solo quando cambiano, perche' l'elenco si ricalcola di continuo."""
+def _annunci() -> dict[str, tuple[str, str]]:
+    """{mac: (nome annunciato, da dove viene)}; i file si rileggono solo quando cambiano, perche' l'elenco si ricalcola di continuo."""
     sc = _porte_file("scoperta.json")
     file = sorted(sc.parent.glob("annunci*.json"))
     firma = []
@@ -1100,7 +1102,7 @@ async def api_eventi(request: Request):
             letti[chiave] = r.json().get("results", [])
         except httpx.HTTPError as e:
             raise HTTPException(502, f"OpenWISP non ha dato gli eventi: {type(e).__name__}") from e
-    nomi = {**ctx["reg"].nomi(), **{x["mac"]: x["nome"] for x in dispositivi_correnti()}}
+    nomi = {**{m: n for m, (n, _) in _annunci().items()}, **ctx["reg"].nomi(), **{x["mac"]: x["nome"] for x in dispositivi_correnti()}}
     scelti = ctx["reg"].nomi_ap()   # OpenWISP puo' conoscere l'AP con il suo MAC: si riporta al nome mostrato
     nomi_ap = {**scelti, **{d["nome"]: scelti.get(n, n) for n, a in stato["ap"].items() for d in stato["openwisp"] if _stesso_ap(d, n, a)}}
     return {"eventi": eventi(letti["sessioni"], letti["notifiche"], nomi, nomi_ap)}

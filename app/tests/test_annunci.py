@@ -10,6 +10,8 @@ from test_nomi import PC, client  # noqa: F401
 spec = importlib.util.spec_from_file_location("ascolta_annunci", Path(__file__).parents[2] / "tools" / "ascolta_annunci.py")
 aa = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(aa)
+import cerca_nomi as cn  # noqa: E402  (la cartella tools e' gia' nel percorso)
+
 MAC = "02:00:00:00:00:44"
 MB = bytes.fromhex(MAC.replace(":", ""))
 
@@ -65,6 +67,35 @@ def test_ascolto_si_accumula_e_si_pulisce():
     assert aa.pulisci(t, 1002) and not aa.pulisci(t, 1002 + 91 * 86400)
 
 
+def test_fonti_del_nome_in_ordine():
+    v = {"mdns": ["3061fa4aa5854036acabb5dffa5788d5"], "netbios": "PC1", "certificato": "nas", "visto": 1}
+    assert nomi.annunci(None, [{MAC: v}]) == {MAC: ("PC1", "NetBIOS")}
+    assert nomi.annunci(None, [{MAC: {**v, "dhcp": "tv"}}]) == {MAC: ("tv", "DHCP")}
+
+
+def test_netbios_e_certificato():
+    voce = lambda n, suff, fl: n.ljust(15).encode() + bytes([suff, fl, 0])   # noqa: E731
+    d = b"\0" * 56 + b"\x03" + voce("GRUPPO", 0, 0x84) + voce("PC1", 0x20, 4) + voce("PC1", 0, 4)
+    assert cn.leggi_netbios(d) == "PC1" and cn.leggi_netbios(b"") == cn.leggi_netbios(d[:60]) == ""
+    assert cn.nome_certificato("subject=CN = x\n DNS:*.casa.example, DNS:nas.casa.example") == "nas"
+    assert cn.nome_certificato("CN=OpenWrt, DNS:fritz.box, DNS:192.0.2.1") == ""
+
+
+def test_interroga_chi_non_ha_nome(tmp_path, monkeypatch):
+    chiesti = []
+    monkeypatch.setattr(aa, "cerca", lambda ips: chiesti.append(ips) or {"198.51.100.44": {"netbios": "PC1"}})
+    monkeypatch.setattr(aa, "upnp", lambda: {"02:00:00:00:00:45": "TV"})
+    (tmp_path / "da_cercare.json").write_text(json.dumps([{"mac": MAC, "ip": "198.51.100.44"}]))
+    t, provati, p = {}, {}, tmp_path / "annunci.json"
+    assert aa.interroga(p, t, provati, 1e6) and not aa.interroga(p, t, provati, 1e6 + 300) and len(chiesti) == 1
+    assert nomi.annunci(None, [t]) == {MAC: ("PC1", "NetBIOS"), "02:00:00:00:00:45": ("TV", "UPnP")}
+
+
+def test_senza_nome_mai_il_mac_se_c_e_un_indirizzo():
+    x, = unisci_dispositivi(leases=[], static_hosts=[], arp=[{"mac": MAC, "ip": "198.51.100.44", "intf_description": "LAN"}], discovery=[], wifi_clients=[])
+    assert x["nome"] == "198.51.100.44" and nomi.senza_nome(x)
+
+
 def test_domanda_nella_vlan():
     f = aa.domanda(MB, 10, "_http._tcp.local")
     assert f[12:16] == b"\x81\x00\x00\x0a" and f[30:32] == b"\xa9\xfe" and aa.somma_ip(f[18:38]) == 0 and bpf(aa.filtro(), f)
@@ -84,7 +115,7 @@ def test_scoperta_nelle_vlan_mappate(client, tmp_path, monkeypatch):  # noqa: F8
     monkeypatch.setitem(main.stato, "opnsense", {"interfacce": [
         {"identifier": "lan", "addr4": "198.51.100.1/24", "vlan_tag": None}, {"identifier": "opt1", "description": "OSPITI", "addr4": "203.0.113.1/24", "vlan_tag": "10"},
         {"identifier": "opt2", "addr4": None, "vlan_tag": "20"}]})
-    main._scrivi_vlan()
+    main._scrivi_se_cambia("vlan.json", main._vlan_mappate())
     assert json.loads((tmp_path / "vlan.json").read_text()) == [{"tag": 10, "nome": "OSPITI", "rete": "203.0.113.0/24"}]
     assert client.post("/api/scoperta/avvia", json={}).status_code == 200
     assert json.loads((tmp_path / "scoperta_richiesta.json").read_text())["vlan"] == ["203.0.113.0/24"]
@@ -104,7 +135,7 @@ def test_annuncio_al_posto_del_mac():
     ann = nomi.annunci({"host": {"198.51.100.44": {"mac": MAC, "mdns": {"nomi": ["vecchio"]}}}}, [{MAC: {"mdns": ["nuovo"], "visto": 5}}, None])
     arp = [{"mac": m, "ip": ip, "intf_description": "LAN", "manufacturer": "Ditta"} for m, ip in ((MAC, "198.51.100.44"), (PC, "198.51.100.9"))]
     d = {x["mac"]: x for x in unisci_dispositivi(leases=[{"hwaddr": PC, "hostname": "pc"}], static_hosts=[], arp=arp, discovery=[], wifi_clients=[],
-                                                 annunci={**ann, PC: "PC-Annunciato"})}
+                                                 annunci={**ann, PC: ("PC-Annunciato", "mDNS")})}
     assert d[MAC]["nome"] == d[MAC]["nome_annunciato"] == "nuovo"
     assert (d[PC]["nome"], d[PC]["nome_annunciato"]) == ("pc", "PC-Annunciato")   # il nome dato in rete resta
 

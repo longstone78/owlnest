@@ -386,6 +386,7 @@ function dettaglio(mac) {
       <dt>Indirizzo IP</dt><dd class="mono">${esc(x.ip || "—")}${x.ip_fisso ? " (fisso)" : ""}</dd>
       ${x.ipv6?.length ? `<dt>IPv6</dt><dd class="mono">${x.ipv6.map(esc).join("<br>")}</dd>` : ""}
       <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
+      ${x.nome_fonte ? `<dt>Nome rilevato da</dt><dd>${esc(t(x.nome_fonte))}</dd>` : ""}
       <dt>Produttore</dt><dd>${esc(x.produttore || (x.mac_privato ? t("MAC privato") : "—"))}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
       ${porteDi(x.mac) ? `<dt>Porta switch</dt><dd>${esc(porteDi(x.mac))}</dd>` : ""}
@@ -407,7 +408,7 @@ function dettaglio(mac) {
     <div class="azioni">
       <div class="card"><h4>Nome e indirizzo IP</h4>
         <form id="f-nome">
-          <label>Nome<input name="nome" required maxlength="63" value="${esc(x.nome === x.mac || x.nome === x.produttore ? "" : x.nome)}" placeholder="es. TV della sala"></label>
+          <label>Nome<input name="nome" required maxlength="63" value="${esc([x.mac, x.ip, x.produttore].includes(x.nome) ? "" : x.nome)}" placeholder="es. TV della sala"></label>
           <label>Nome nella rete (DNS)<input name="nome_dns" class="mono" maxlength="63" value="${esc(x.fonti.includes("dnsmasq-host") ? x.nome_rete : "")}" placeholder="ricavato dal nome"></label>
           <label class="riga"><input type="checkbox" name="ip_fisso" ${x.ip_fisso ? "checked" : ""}> Assegna sempre lo stesso IP</label>
           <label>IP fisso<input name="ip" class="mono" value="${esc(x.ip || "")}"></label>
@@ -471,12 +472,17 @@ function dettaglio(mac) {
   };
 }
 
+function oggettoRegistro(o) {   // un MAC si legge col nome del dispositivo, se e' nell'elenco
+  const x = dati?.dispositivi.find((d) => d.mac === o);
+  return x ? `${esc(x.nome)}<span class="sub mono">${esc(o)}</span>` : `<span class="mono">${esc(o)}</span>`;
+}
+
 async function disegnaRegistro() {
   try {
     const r = await api("/api/registro");
     $("#registro").innerHTML = r.azioni.map((a) => `<tr>
       <td>${new Date(a.ts * 1000).toLocaleString(window.LOCALE, { dateStyle: "short", timeStyle: "short" })}</td>
-      <td>${esc(a.azione)}</td><td class="mono">${esc(a.oggetto)}</td>
+      <td>${esc(a.azione)}</td><td>${oggettoRegistro(a.oggetto)}</td>
       <td class="hide-s">${esc(a.dettagli)}${a.revisione_prima ? `<span class="sub">revisione prima: ${esc(a.revisione_prima)}</span>` : ""}</td>
       <td class="${a.esito === "ok" ? "" : "err"}">${esc(a.esito)}${a.errore ? `<span class="sub">${esc(a.errore)}</span>` : ""}</td></tr>`).join("")
       || `<tr><td colspan="5" class="muted">Nessuna modifica.</td></tr>`;

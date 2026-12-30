@@ -48,8 +48,8 @@ sudo systemctl daemon-reload
 
 ### Nomi annunciati dai dispositivi
 
-Un dispositivo senza nome in OPNsense prende il nome con cui si annuncia (mDNS, richiesta DHCP, UPnP) al posto del
-produttore o del MAC. Se lo rinomini, il nome annunciato resta in piccolo sotto il titolo della sua scheda.
+Un dispositivo senza nome in OPNsense prende il nome con cui si annuncia al posto del produttore o del MAC. Le fonti, in
+ordine: mDNS, richiesta DHCP, UPnP, NetBIOS e il nome nel certificato della pagina HTTPS. La scheda dice quale ha usato. Se lo rinomini, il nome annunciato resta in piccolo sotto il titolo della sua scheda.
 
 Gli annunci non passano da una VLAN all'altra. Per sentire anche le altre VLAN, fai girare lo stesso script su una
 macchina che ne riceve il traffico, per esempio un nodo Proxmox, sulla scheda di rete che porta le VLAN. Copia lì la

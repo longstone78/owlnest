@@ -48,8 +48,8 @@ sudo systemctl daemon-reload
 
 ### Names announced by devices
 
-A device without a name in OPNsense takes the name it announces (mDNS, DHCP request, UPnP) instead of its vendor or
-MAC. If you rename it, the announced name stays in small print under the title of its card.
+A device without a name in OPNsense takes the name it announces instead of its vendor or MAC. The sources, in order:
+mDNS, DHCP request, UPnP, NetBIOS and the name in the certificate of its HTTPS page. The card says which one was used. If you rename it, the announced name stays in small print under the title of its card.
 
 Announcements do not cross VLANs. To hear the other VLANs too, run the same script on a machine that receives their
 traffic, for example a Proxmox node, on the network card that carries the VLANs. Copy the `tools/` folder there and run

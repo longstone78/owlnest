@@ -55,12 +55,12 @@ def unisci_dispositivi(
     nomi_dns: dict[str, str] | None = None,
     ndp: list[dict] | None = None,
     adesso: datetime | None = None,
-    annunci: dict[str, str] | None = None,
+    annunci: dict[str, tuple[str, str]] | None = None,
 ) -> list[dict]:
     """Restituisce un dispositivo per MAC, ordinati: online prima, poi per nome.
 
     wifi_clients: [{mac, ap, iface, ssid, band, signal, rx_bytes, tx_bytes, rx_rate, tx_rate}]
-    annunci: {mac: nome con cui il dispositivo si annuncia (mDNS, DHCP, UPnP)}
+    annunci: {mac: (nome con cui il dispositivo si annuncia, da dove viene)}, vedi nomi.annunci
     """
     adesso = adesso or datetime.now(timezone.utc)
     disp: dict[str, dict] = {}
@@ -72,6 +72,7 @@ def unisci_dispositivi(
                 "mac": mac,
                 "nome": "",
                 "nome_annunciato": "",
+                "nome_fonte": "",
                 "ip": "",
                 "produttore": "",
                 "online": False,
@@ -170,9 +171,9 @@ def unisci_dispositivi(
             x["nome"] = dns.removesuffix(".internal")
         x["mac_privato"] = mac_privato(x["mac"])
         x["produttore"] = x["produttore"] or produttore(x["mac"], x["nome"])
-        x["nome_annunciato"] = (annunci or {}).get(x["mac"]) or x["nome_annunciato"]
-        if not x["nome"]:
-            x["nome"] = x["nome_annunciato"] or x["produttore"] or x["mac"]
+        x["nome_annunciato"], x["nome_fonte"] = (annunci or {}).get(x["mac"]) or (x["nome_annunciato"], "DHCP" if x["nome_annunciato"] else "")
+        if not x["nome"]:   # il MAC solo se non c'e' proprio altro
+            x["nome"] = x["nome_annunciato"] or x["produttore"] or x["ip"] or x["mac"]
         if isinstance(x["ultimo_contatto"], datetime):
             x["ultimo_contatto"] = x["ultimo_contatto"].isoformat()
 
