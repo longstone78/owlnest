@@ -5,6 +5,10 @@ Come: legge i contatori di tutte le porte, manda un flood di ping al dispositivo
 le porte che si muovono sono il percorso. Serve perche' gli switch di casa non espongono
 la tabella MAC (Zyxel XGS1250-12 web: nessuna; Netgear GS105E Plus: nessuna).
 
+Un access point OpenWrt con piu' cavi fa anche lui da switch, ma conta solo il traffico diretto a se'
+stesso. Per sapere su quale sua porta sta un dispositivo gli si manda un ping con mittente l'access point:
+la risposta va all'access point, ed entra dalla porta giusta. Pochi pacchetti, solo nella rete locale.
+
 Gira come root sulla macchina di owlnest (rete locale, ping -f, NSDP in broadcast) e parla
 con owlnest solo tramite file in DATA:
   porte_richiesta.json  <- scritto da owlnest: {"bersagli": [{"mac":..., "ip":...}]}
@@ -174,6 +178,77 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
             zy.esci()
 
 
+# ---------- access point OpenWrt usati come switch ----------
+PING_AP = 150    # richieste per prova
+
+
+def _somma(b: bytes) -> int:
+    s = sum(struct.unpack(f">{len(b) // 2}H", b))
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return ~s & 0xffff
+
+
+def ping_per_conto(mittente: str, dest: str, quanti: int = PING_AP, pausa: float = 0.004) -> None:
+    """Richieste di ping a dest la cui risposta va a mittente (lo stesso effetto di un ping lanciato da li')."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+    try:
+        for i in range(quanti):
+            corpo = struct.pack(">HH", 0x4f57, i) + b"o" * (DIM - 8)
+            icmp = struct.pack(">BBH", 8, 0, _somma(b"\x08\0\0\0" + corpo)) + corpo
+            s.sendto(struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(icmp), i + 1, 0, 64, 1, 0, socket.inet_aton(mittente), socket.inet_aton(dest)) + icmp, (dest, 0))
+            time.sleep(pausa)
+    finally:
+        s.close()
+
+
+def porta_mossa(prove: list, atteso: float) -> str:
+    """prove: [{porta: byte entrati oltre il fondo}]. La porta che si muove in tutte le prove; "" se nessuna o piu' di una."""
+    mosse = [{p for p, v in x.items() if v > atteso * 0.6} for x in prove]
+    comuni = set.intersection(*mosse) if mosse else set()
+    return comuni.pop() if len(comuni) == 1 else ""
+
+
+def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_conto, attesa=time.sleep) -> dict:
+    """{nome AP: {"ip", "porte": {mac: porta}}} per gli access point con almeno due cavi collegati."""
+    from drivers.openwrt import _entra, _ubus_di
+    out = {}
+    for a in ap:
+        try:
+            ubus = _ubus_di(a["ip"])
+            sid = _entra(ubus, {"utente": env.get("UBUS_HUB_USER", ""), "password": env.get("UBUS_HUB_PASSWORD", "")})
+            def entrati(ubus=ubus, sid=sid):
+                return {k: v["statistics"]["rx_bytes"] for k, v in ubus(sid, "network.device", "status").items()
+                        if v.get("devtype") in ("dsa", "ethernet") and v.get("carrier") and v.get("statistics")}
+            stato_dev = ubus(sid, "network.device", "status")
+            membri = {k for k in (stato_dev.get("br-lan") or {}).get("bridge-members") or [] if (stato_dev.get(k) or {}).get("devtype") in ("dsa", "ethernet")}
+            if len([k for k in membri if stato_dev[k].get("carrier")]) < 2:
+                continue   # un cavo solo: e' quello verso la rete, dietro non c'e' niente
+            foto = lambda: {k: v for k, v in entrati().items() if k in membri}
+            t0 = time.time(); f0 = foto(); attesa(3); f1 = foto(); riposo = max(time.time() - t0, 0.001)
+            fondo = {k: max(0, f1[k] - f0.get(k, f1[k])) / riposo for k in f1}
+            porte = {}
+            for i, t in enumerate(bersagli):
+                if t["ip"] == a["ip"]:
+                    continue
+                avanzamento(i, len(bersagli), t["ip"])
+                for quanti, pausa in ((PING_AP, 0.004), (PING_AP // 2, 0.04)):   # seconda andatura per gli apparati lenti a rispondere
+                    prove = []
+                    for _ in range(2):
+                        b0, t1 = foto(), time.time()
+                        manda(a["ip"], t["ip"], quanti, pausa)
+                        attesa(0.4)
+                        b1 = foto(); durata = time.time() - t1
+                        prove.append({k: v - b0.get(k, v) - fondo.get(k, 0) * durata for k, v in b1.items()})
+                    if p := porta_mossa(prove, quanti * DIM):
+                        porte[t["mac"]] = p
+                        break
+            out[a["nome"]] = {"ip": a["ip"], "porte": porte}
+        except Exception as e:   # un access point che non risponde non deve fermare la ricerca
+            print(f"access point {a.get('nome')}: {type(e).__name__}: {e}", file=sys.stderr)
+    return out
+
+
 def origine(risultati: dict) -> list:
     """Le porte presenti in quasi tutti i percorsi sono quelle da cui parte la sonda."""
     visti = [r["porte"] for r in risultati.values() if r["visto"] and r["porte"]]
@@ -285,6 +360,8 @@ def main() -> None:
         res = prova(bersagli, leggi_env(), lambda i, n, ip: scrivi("porte_stato.json", {"in_corso": True, "fatti": i, "totale": n, "ip": ip}))
         res["origine"] = origine(res["dispositivi"])
         foglie(res["dispositivi"], res["origine"])
+        vivi = [t for t in bersagli if t["mac"] != "internet" and res["dispositivi"].get(t["mac"], {}).get("visto")]
+        res["ap"] = porte_ap(richiesta.get("ap") or [], vivi, leggi_env(), lambda i, n, ip: scrivi("porte_stato.json", {"in_corso": True, "fatti": i, "totale": n, "ip": ip}))
         res["quando"] = datetime.now(timezone.utc).isoformat()
         scrivi("porte.json", res)
         scrivi("porte_stato.json", {"in_corso": False, "fatti": len(bersagli), "totale": len(bersagli)})
