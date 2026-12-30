@@ -395,10 +395,28 @@ def _nomi_scelti() -> tuple[dict, dict, dict]:
     return reg.nomi_ap(), reg.nomi(), reg.nomi_vista()
 
 
+_annunci_letti: dict = {"firma": None, "nomi": {}}
+
+
+def _annunci() -> dict[str, str]:
+    """{mac: nome annunciato}; i file si rileggono solo quando cambiano, perche' l'elenco si ricalcola di continuo."""
+    sc = _porte_file("scoperta.json")
+    file = sorted(sc.parent.glob("annunci*.json"))
+    firma = []
+    for p in [sc, *file]:
+        try:
+            firma.append((str(p), p.stat().st_mtime_ns))
+        except OSError:
+            pass
+    if firma != _annunci_letti["firma"]:
+        _annunci_letti.update(firma=firma, nomi=nomi_unici.annunci(_json_o_none(sc), [_json_o_none(p) for p in file]))
+    return _annunci_letti["nomi"]
+
+
 def dispositivi_correnti() -> list[dict]:
     d_opn = stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}
     clienti = [c for a in stato["ap"].values() for c in a.get("clienti", [])]
-    disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
+    disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"], annunci=_annunci())
     nomi_unici.applica(disp, _apparati(disp), *_nomi_scelti())
     return sorted(disp, key=lambda x: (not x["online"], x["nome"].lower()))
 
@@ -782,7 +800,7 @@ async def api_scoperta(request: Request):
         h = ris["host"][ip]
         da.append({"ip": ip, "mac": h.get("mac", ""), "produttore": h.get("produttore", ""), "tipo": h.get("tipo", ""), "os": h.get("os", ""),
                    "metodi": h.get("analizzabile_con", []), "pagina": next(iter(h.get("web") or []), {}),
-                   "nome": next(iter((h.get("mdns") or {}).get("nomi") or []), "")})
+                   "nome": nomi_unici.annunciato(h)})
     return {"stato": _json_o_none(_porte_file("scoperta_stato.json")), "richiesta": _porte_file("scoperta_richiesta.json").exists(),
             "quando": ris.get("quando"), "host": len(ris.get("host") or {}), "da_analizzare": da,
             "credenziali": [{"id": c["id"], "ip": c["ip"], "tipo": c["tipo"], "utente": c.get("utente", ""), "esito": esiti.get(c["id"])} for c in cred]}

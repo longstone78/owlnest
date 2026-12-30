@@ -10,6 +10,8 @@ import ipaddress
 import re
 from collections import Counter
 
+from .nomi import annunciato
+
 # (tipo, espressione su "nome produttore") in ordine di priorita': serve solo a scegliere l'icona.
 TIPI = (
     ("telefono", r"iphone|ipad|galaxy|android|pixel|huawei|xiaomi|redmi|oneplus|oppo|motorola|\bsm-[a-z]"),
@@ -320,7 +322,7 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
         mac = (h.get("mac") or "").lower()
         if ip in noti or not (h.get("tipo") or mac) or f"sw:{ip}" in nodi or mac in mac_dev or mac in mac_ospiti:
             continue
-        nome = next(iter((h.get("mdns") or {}).get("nomi") or []), "") or (h.get("ssdp") or {}).get("friendlyName") or ip
+        nome = annunciato(h) or ip
         nid = f"d:{mac or ip}"
         nodi[nid] = {"id": nid, "tipo": "lan", "nome": nome, "ip": ip, "mac": mac, "online": True, "produttore": h.get("produttore") or "", "mac_privato": False,
                      "icona": famiglia.get(h.get("tipo"), "altro"), "os": h.get("os") or "", "ruolo": h.get("ruolo") or "", "fonti": ["scoperta"],

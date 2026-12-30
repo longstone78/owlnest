@@ -349,7 +349,7 @@ def dns_domanda(nome: str) -> bytes:
 
 
 def ascolta_mdns(secondi: float) -> dict:
-    """{ip: {"nomi": [...], "servizi": [...]}} da mDNS (DNS-SD): chiede l'elenco dei servizi e poi ogni tipo trovato."""
+    """{ip: {"host": [nome host], "nomi": [host e servizi], "servizi": [...]}} da mDNS (DNS-SD): chiede l'elenco dei servizi e poi ogni tipo trovato."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -377,7 +377,7 @@ def ascolta_mdns(secondi: float) -> dict:
             recs = dns_leggi(d)
         except (struct.error, IndexError):
             continue
-        h = host.setdefault(ip, {"nomi": set(), "servizi": set()})
+        h = host.setdefault(ip, {"host": set(), "nomi": set(), "servizi": set()})
         for nome, t, dati in recs:
             if t == 12 and nome.startswith("_services."):
                 tipi.add(dati)
@@ -386,9 +386,11 @@ def ascolta_mdns(secondi: float) -> dict:
                 h["nomi"].add(dati.split("._")[0])
             elif t == 1:
                 h["nomi"].add(nome.removesuffix(".local"))
-                host.setdefault(dati, {"nomi": set(), "servizi": set()})["nomi"].add(nome.removesuffix(".local"))
+                x = host.setdefault(dati, {"host": set(), "nomi": set(), "servizi": set()})
+                x["nomi"].add(nome.removesuffix(".local"))
+                x["host"].add(nome.removesuffix(".local"))
     s.close()
-    return {ip: {"nomi": sorted(v["nomi"]), "servizi": sorted(v["servizi"])} for ip, v in host.items() if v["nomi"] or v["servizi"]}
+    return {ip: {"host": sorted(v["host"]), "nomi": sorted(v["nomi"]), "servizi": sorted(v["servizi"])} for ip, v in host.items() if v["nomi"] or v["servizi"]}
 
 
 def ascolta_ssdp(secondi: float) -> dict:

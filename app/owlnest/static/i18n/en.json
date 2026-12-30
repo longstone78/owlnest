@@ -674,6 +674,7 @@
 "Salva il range": "Save range",
 "Salvo il range su OPNsense…": "Saving the range on OPNsense…",
 "Scrivi inizio e fine come indirizzi IP": "Type start and end as IP addresses",
+"Si annuncia come": "Announces itself as",
 "Si cambia da OPNsense.": "Change it in OPNsense.",
 "Ultimo indirizzo": "Last address",
 "range DHCP": "DHCP range",

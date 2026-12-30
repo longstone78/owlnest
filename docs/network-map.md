@@ -24,13 +24,14 @@ systemctl status owlnest-sonda.path owlnest-scoperta.path   # both "active (wait
   `/opt/owlnest`. If you move the folder, run it again.
 - The script installs `nmap` and `traceroute` with `apt-get` if they are missing. On a distribution without `apt`,
   install them first. It also needs `python3`, `ping`, `ip` and, for SSH logins, the `ssh` client.
-- Nothing runs in the background until you press a button: owlnest writes a request in `data/`, systemd sees the file
+- Searches start only when you press a button: owlnest writes a request in `data/`, systemd sees the file
   and starts the probe, the probe writes the result back in `data/`.
 
 | Service | Runs | Used by |
 |---|---|---|
 | `owlnest-sonda` | `tools/sonda_porte.py` | *Rebuild the map*, *Find switch ports*, *Identify devices* |
 | `owlnest-scoperta` | `tools/scoperta.py` | *Discover the network*, *Analyse*, *Save and test*, port VLANs |
+| `owlnest-annunci` | `tools/ascolta_annunci.py` | device names; always running, but it only listens |
 
 Install the probe **before** using these buttons. Without it the request stays in `data/` and the page keeps waiting;
 a discovery request also contains the logins owlnest knows, and only the probe deletes it.
@@ -40,10 +41,26 @@ If something does not start: `journalctl -u owlnest-sonda -u owlnest-scoperta`.
 To remove the probe:
 
 ```bash
-sudo systemctl disable --now owlnest-sonda.path owlnest-scoperta.path
-sudo rm /etc/systemd/system/owlnest-sonda.* /etc/systemd/system/owlnest-scoperta.*
+sudo systemctl disable --now owlnest-sonda.path owlnest-scoperta.path owlnest-annunci.service
+sudo rm /etc/systemd/system/owlnest-sonda.* /etc/systemd/system/owlnest-scoperta.* /etc/systemd/system/owlnest-annunci.service
 sudo systemctl daemon-reload
 ```
+
+### Names announced by devices
+
+A device without a name in OPNsense takes the name it announces (mDNS, DHCP request, UPnP) instead of its vendor or
+MAC. If you rename it, the announced name stays in small print under the title of its card.
+
+Announcements do not cross VLANs. To hear the other VLANs too, run the same script on a machine that receives their
+traffic, for example a Proxmox node, on the network card that carries the VLANs. Copy the `tools/` folder there and run
+as root, in a systemd service:
+
+```bash
+python3 tools/ascolta_annunci.py --interfaccia nic0 --file /var/lib/owlnest-annunci.json \
+  --invia root@192.0.2.10:/opt/owlnest/data/annunci-node1.json
+```
+
+owlnest reads every `data/annunci*.json` file. It needs an SSH key for the owlnest machine.
 
 ## 2. Read the map
 

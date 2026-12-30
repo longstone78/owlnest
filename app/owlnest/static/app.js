@@ -170,7 +170,7 @@ function disegnaRete() {
     if (filtro === "offline" && x.online) return false;
     if (filtro === "wifi" && x.connessione !== "wifi") return false;
     if (filtro === "lan" && x.connessione !== "lan") return false;
-    return !q || [x.nome, x.nome_rete, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
+    return !q || [x.nome, x.nome_rete, x.nome_annunciato, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
   });
   const noti = new Set(dati.dispositivi.flatMap((x) => [x.mac, x.ip]).filter(Boolean));   // apparati e host che la mappa conosce e l'elenco di OPNsense no
   const candidati = (mappaLista?.nodi || []).filter((n) => n.tipo !== "internet" && (n.ip || ["switch", "ap", "router"].includes(n.tipo)) && !noti.has(n.mac) && !noti.has(n.ip));
@@ -326,7 +326,10 @@ async function caricaAccesso(ip) {
   } catch (e) { $("#acc-stato").textContent = e.message; }
 }
 
-const attrNodo = (n) => `data-tipo="${esc(n.tipo === "lan" || n.tipo === "wifi" ? n.icona || "" : n.tipo)}" data-chiave="${esc(n.chiave || n.mac || n.ip || n.id)}" data-ip="${esc(n.ip || "")}" data-nome="${esc(n.nome)}" class="chip"`;
+const attrNodo = (n) => `data-tipo="${esc(n.tipo === "lan" || n.tipo === "wifi" ? n.icona || "" : n.tipo)}" data-chiave="${esc(n.chiave || n.mac || n.ip || n.id)}" data-ip="${esc(n.ip || "")}" data-nome="${esc(n.nome)}" data-annuncio="${esc(n.nome_annunciato || "")}" class="chip"`;
+// Il nome con cui il dispositivo si annuncia, in piccolo sotto quello mostrato: serve solo se sono diversi.
+const subAnnuncio = (annuncio, nome) => annuncio && annuncio.toLowerCase() !== (nome || "").toLowerCase()
+  ? `<small class="sub">${esc(t("Si annuncia come"))} ${esc(annuncio)}</small>` : "";
 const btnNome = (chiave, nome) => `<button class="link" data-nome-vista="${esc(chiave)}" data-nome="${esc(nome)}">${esc(t("modifica"))}</button>`;
 
 document.addEventListener("click", async (ev) => {   // nome solo per la vista: non si scrive su nessun apparato
@@ -342,8 +345,8 @@ document.addEventListener("click", async (ev) => {   // nome solo per la vista: 
   } catch (e) { alert(e.message); }
 });
 
-function dettaglioIp(ip, nome, chiave, tipo) {   // nodo della mappa o riga della lista senza scheda dispositivo (switch, AP, host): nome, accesso e VLAN
-  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}${btnNome(chiave || ip, nome)}</h2>` + (ip
+function dettaglioIp(ip, nome, chiave, tipo, annuncio) {   // nodo della mappa o riga della lista senza scheda dispositivo (switch, AP, host): nome, accesso e VLAN
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}${btnNome(chiave || ip, nome)}${subAnnuncio(annuncio, nome)}</h2>` + (ip
     ? `<div class="card"><dl><dt>Indirizzo IP</dt><dd class="mono">${esc(ip)}</dd></dl></div><div class="azioni">${cartaVlan()}${formAccesso(ip, tipo)}</div>`
     : `<div class="card"><p class="muted">${esc(t("Nodo senza indirizzo IP: si può solo rinominare."))}</p></div>`);
   $("#dettaglio").hidden = false;
@@ -377,7 +380,7 @@ function dettaglio(mac) {
   const x = dati.dispositivi.find((d) => d.mac === mac);
   if (!x) return;
   const w = x.wifi;
-  $("#dettaglio-corpo").innerHTML = `<h2>${esc(x.nome)}${btnNome(x.mac, x.nome)}</h2>
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(x.nome)}${btnNome(x.mac, x.nome)}${subAnnuncio(x.nome_annunciato, x.nome)}</h2>
     <div class="card"><dl>
       <dt>Stato</dt><dd>${x.online ? "attivo adesso" : `non attivo · ${quando(x.ultimo_contatto)}`}</dd>
       <dt>Indirizzo IP</dt><dd class="mono">${esc(x.ip || "—")}${x.ip_fisso ? " (fisso)" : ""}</dd>
@@ -726,7 +729,7 @@ for (const b of document.querySelectorAll("#riconosci-avvia, #mappa-riconosci"))
 document.addEventListener("click", (ev) => {
   const e = ev.target.closest("[data-mac]"), i = ev.target.closest("[data-chiave]");
   if (e && dati?.dispositivi.some((d) => d.mac === e.dataset.mac)) dettaglio(e.dataset.mac);
-  else if (i || e) { const d = (i || e).dataset; dettaglioIp(d.ip || "", d.nome || "", d.chiave, d.tipo); }
+  else if (i || e) { const d = (i || e).dataset; dettaglioIp(d.ip || "", d.nome || "", d.chiave, d.tipo, d.annuncio); }
 });
 
 // --- fase 2b: porte aperte, VPN, aggiornamenti e backup ----------------------
