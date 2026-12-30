@@ -128,7 +128,7 @@ def imposta_porta(ip: str, cred: dict, porta: int, pvid: int, tagged: list) -> d
 def _applica_e_conferma(ubus, sid: str, cred: dict, dev: dict, m: dict, stato: dict, pv: dict, gestione: dict, porta: int) -> None:
     """Applica le modifiche in attesa nella sessione sid e le conferma se la rilettura coincide. Solleva ErroreDriver dicendo com'e' rimasto l'AP."""
     def confronta():
-        """(differenze da quello che si e' chiesto, True se la configurazione e' quella di prima), da una sessione nuova che non vede le modifiche in attesa."""
+        """(differenze da quello che si e' chiesto, True se la configurazione e' quella di prima)."""
         letto = _modello_vlan((ubus(_entra(ubus, cred), "uci", "get", {"config": "network"}).get("values")) or {}, dev)
         spostate = [f"interfaccia {k}: su {letto['gestione'].get(k, '?')} invece di {d}" for k, d in gestione.items() if letto["gestione"].get(k) != d]
         return (differenze(stato, pv, letto["vlan"], letto["pvid"]) + spostate,

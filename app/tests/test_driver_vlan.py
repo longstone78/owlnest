@@ -261,6 +261,8 @@ class Ap:
         self.guasto(metodo)
         no = lambda codice: drivers.ErroreDriver(f"ubus {ogg}.{metodo}: codice {codice}")
         if metodo == "login":
+            if self.sid_apply:   # come rpcd: finche' una modifica e' in attesa, chi rientra ritrova la sessione che l'ha fatta
+                return {"ubus_rpc_session": self.sid_apply}
             self.n += 1
             return {"ubus_rpc_session": f"s{self.n}"}
         if ogg == "network.device":
@@ -309,7 +311,6 @@ def ap(monkeypatch, ora):
 
 
 def test_openwrt_la_modifica_resta_dopo_il_tempo_di_ripristino(ap):
-    """La conferma partiva da una sessione diversa da quella di apply: rpcd la rifiutava, il driver diceva ok e l'AP tornava indietro."""
     ap.imposta(2, 10, [20, 30])
     assert ap.dopo_un_minuto() == {1: ["lan1:u*"], 10: ["lan1:t", "lan2:u*", "lan3:u*"], 20: ["lan1:t", "lan2:t"], 30: ["lan2:t"]}
 
