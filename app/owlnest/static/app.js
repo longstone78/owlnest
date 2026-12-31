@@ -1023,18 +1023,35 @@ function destinazioni(w) {
     .filter((r) => r.ssid === w.ssid && !(r.ap === w.ap && r.iface === w.iface));
 }
 
+const tastoStampa = (qr, attr = "") => qr ? `<p><button class="btn piccolo grigio" type="button" data-stampa ${attr}>Stampa</button></p>` : "";
+
+// foglio con nome, password e QR di UNA rete; tutto il resto della pagina non va in stampa
+async function stampaRete(r) {
+  const f = $("#foglio");
+  f.innerHTML = `<p>Rete Wi‑Fi</p>${r.vlan ? `<p>VLAN ${esc(r.vlan)}</p>` : ""}<h1 translate="no">${esc(r.ssid)}</h1>
+    <img alt="" src="data:image/svg+xml;base64,${btoa(r.qr)}">
+    <p>Per collegare un telefono: inquadrare il QR con la fotocamera.</p>
+    ${r.chiave ? `<p>Password</p><p class="codice" translate="no">${esc(r.chiave)}</p>` : `<p>rete aperta, senza password</p>`}
+    ${r.nascosta ? `<p>Il nome di questa rete è nascosto: per collegarsi a mano va scritto esattamente così.</p>` : ""}`;
+  await f.querySelector("img").decode().catch(() => {});
+  document.body.classList.add("stampa-rete");
+  window.print();
+}
+window.addEventListener("afterprint", () => { document.body.classList.remove("stampa-rete"); $("#foglio").innerHTML = ""; });
+
 async function disegnaWifi() {
   let r;
   try { r = await api("/api/wifi"); } catch (e) { $("#wifi-centrale").innerHTML = `<h4>Rete Wi‑Fi principale</h4><p class="err">${esc(e.message)}</p>`; return; }
   const stato = (c) => c === "applied" ? "applicata" : c === "modified" ? "in applicazione…" : c === "error" ? "errore" : esc(c || "—");
   $("#wifi-centrale").innerHTML = `<h4>Rete Wi‑Fi principale</h4>
-    <div class="big">${esc(r.ssid)}</div>
-    <dl><dt>Password</dt><dd class="pw"><span class="mono" id="pw-testo">••••••••</span><button class="link" id="pw-mostra">mostra</button></dd>
+    <div class="big" translate="no">${esc(r.ssid)}</div>
+    <dl><dt>Password</dt><dd class="pw"><span class="mono" translate="no" id="pw-testo">••••••••</span><button class="link" id="pw-mostra">mostra</button></dd>
     ${r.membri.map((m) => `<dt><span class="dot ${m.config === "applied" ? "ok" : "warn"}"></span>${esc(nomeAP(m.nome))}</dt><dd>${stato(m.config)}</dd>`).join("")
       || `<dt>Access point</dt><dd>nessuno nel gruppo</dd>`}</dl>
     ${r.qr ? `<p class="muted nota">Per collegare un telefono: inquadrare il QR con la fotocamera.</p>
-      <img class="qr piccolo" alt="QR per collegarsi al Wi‑Fi" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}
+      <img class="qr piccolo" alt="QR per collegarsi al Wi‑Fi" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}${tastoStampa(r.qr)}
     ${r.sicurezza === "wpa2" ? `<p class="muted nota">Roaming veloce attivo (802.11r/k/v + usteer): i dispositivi passano da un AP all'altro senza perdere la connessione.</p>` : ""}`;
+  $("#wifi-centrale [data-stampa]")?.addEventListener("click", () => stampaRete(r));
   $("#pw-mostra").onclick = (ev) => {
     const t = $("#pw-testo"), vis = t.textContent !== "••••••••";
     t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
@@ -1265,9 +1282,10 @@ async function disegnaOspiti() {
   let r;
   try { r = await api("/api/ospiti"); } catch (e) { $("#ospiti").innerHTML = `<h4>Rete ospiti</h4><p class="err">${esc(e.message)}</p>`; return; }
   $("#ospiti").innerHTML = `<h4><span class="dot ${r.attiva ? "ok" : ""}"></span>Rete ospiti</h4>
-    <div class="big">${r.attiva ? esc(r.ssid) : "Spenta"}</div>
-    ${r.attiva ? `<dl><dt>Password</dt><dd class="pw"><span class="mono" id="po-testo">••••••••</span><button class="link" id="po-mostra">mostra</button></dd></dl>
-      ${r.qr ? `<img class="qr piccolo" alt="QR della rete ospiti" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}` : ""}`;
+    <div class="big" ${r.attiva ? `translate="no"` : ""}>${r.attiva ? esc(r.ssid) : "Spenta"}</div>
+    ${r.attiva ? `<dl><dt>Password</dt><dd class="pw"><span class="mono" translate="no" id="po-testo">••••••••</span><button class="link" id="po-mostra">mostra</button></dd></dl>
+      ${r.qr ? `<img class="qr piccolo" alt="QR della rete ospiti" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}${tastoStampa(r.qr)}` : ""}`;
+  $("#ospiti [data-stampa]")?.addEventListener("click", () => stampaRete(r));
   if (r.attiva) $("#po-mostra").onclick = (ev) => {
     const t = $("#po-testo"), vis = t.textContent !== "••••••••";
     t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
@@ -1289,9 +1307,33 @@ $("#b-nuovo-ap").onclick = async (ev) => {
   ev.target.disabled = false;
 };
 
+// password e QR delle altre reti accese (su VLAN, importate o configurate sull'access point)
+async function disegnaAccessi() {
+  const box = $("#wifi-altre");
+  let r;
+  try { r = await api("/api/reti/accessi"); } catch (e) { box.innerHTML = `<div class="card"><h4>Altre reti Wi‑Fi</h4><p class="err">${esc(e.message)}</p></div>`; return; }
+  const password = (x, i) => x.tipo === "aperta" ? `<dd>rete aperta, senza password</dd>`
+    : x.tipo === "altro" ? `<dd>accesso senza password condivisa</dd>`
+    : !x.chiave ? `<dd>non leggibile dall'access point</dd>`
+    : `<dd class="pw"><span class="mono" translate="no">••••••••</span><button class="link" data-pw="${i}">mostra</button></dd>`;
+  box.innerHTML = r.reti.map((x, i) => `<div class="card"><h4>Rete Wi‑Fi</h4>
+    <div class="big" translate="no">${esc(x.ssid)}</div>
+    <dl>${x.vlan ? `<dt>VLAN</dt><dd>${x.vlan}</dd>` : ""}<dt>Password</dt>${password(x, i)}<dt>Access point</dt><dd>${esc(x.ap.map(nomeAP).join(", "))}</dd></dl>
+    ${x.qr ? `<img class="qr piccolo" alt="${esc(`QR · ${x.ssid}`)}" src="data:image/svg+xml;base64,${btoa(x.qr)}">` : ""}${tastoStampa(x.qr, `data-i="${i}"`)}</div>`).join("")
+    + (r.non_letti.length ? `<div class="card"><h4>Altre reti Wi‑Fi</h4><p class="muted nota">Access point che non rispondono: le reti configurate solo lì non compaiono.</p><p>${esc(r.non_letti.map(nomeAP).join(", "))}</p></div>` : "");
+  box.onclick = (ev) => {
+    const s = ev.target.closest("[data-stampa]"), b = ev.target.closest("[data-pw]");
+    if (s) stampaRete(r.reti[s.dataset.i]);
+    if (!b) return;
+    const t = b.previousElementSibling, vis = t.textContent !== "••••••••";
+    t.textContent = vis ? "••••••••" : r.reti[b.dataset.pw].chiave; b.textContent = vis ? "mostra" : "nascondi";
+  };
+}
+
 let reti = null;
 
 async function disegnaReti() {
+  disegnaAccessi();
   try { reti = await api("/api/reti"); } catch (e) { $("#reti").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const casa = reti.fisse.find((f) => f.tipo === "casa");
   const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>

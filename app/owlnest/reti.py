@@ -200,6 +200,56 @@ def stato_radio(sezioni: dict, config_ap: dict, modelli: list[dict], assegnati: 
     return out
 
 
+def _chiavi_station(sezioni: dict, iface: str) -> set[tuple[int | None, str]]:
+    """(vlan, password) delle sezioni wifi-station di una rete: più password per lo stesso nome, ognuna con la sua
+    VLAN. Quelle legate al MAC di un solo dispositivo non servono ad altri e restano fuori."""
+    out = set()
+    for x in sezioni.values():
+        di = x.get("iface")
+        di = di if isinstance(di, list) else str(di).split() if di else [iface]  # senza iface vale per tutte
+        mac = x.get("mac")
+        libera = not mac or mac in ("00:00:00:00:00:00", ["00:00:00:00:00:00"])
+        if x.get(".type") == "wifi-station" and iface in di and x.get("key") and libera:
+            vid = str(x.get("vid") or "")
+            out.add((int(vid) if vid.isdigit() else None, str(x["key"])))
+    return out
+
+
+def accessi(ap: list[dict], modelli: list[dict], escluse: set) -> list[dict]:
+    """Le reti accese con la loro password: [{ssid, vlan, chiave, tipo, nascosta, ap}].
+
+    ap: [{"nome", "sezioni", "assegnati", "bande"}], bande da stato_radio(). La password viene dal template se
+    la rete è di owlnest, altrimenti dalla configurazione letta sull'AP; se manca resta vuota, mai inventata.
+    tipo: "password", "aperta" o "altro" (enterprise, WEP: una password condivisa da mostrare non c'è).
+    Lo stesso nome con password diverse (su AP diversi, o una per VLAN con le sezioni wifi-station) dà voci separate."""
+    out: dict[tuple, dict] = {}
+    for a in ap:
+        for ssid, radio in a["bande"].items():
+            accese = {r for r, v in radio.items() if v["acceso"]}
+            if ssid in escluse or not accese:
+                continue
+            t = next((t for t in modelli if t["id"] in a["assegnati"] and leggi(t)["ssid"] == ssid), None)
+            if t:
+                trovate = {("password", chiave_di(t), leggi_opzioni(t["config"])["nascosta"], leggi(t)["vlan"])}
+            else:
+                trovate = set()
+                for nome, x in a["sezioni"].items():
+                    if x.get("ssid") != ssid or x.get("mode", "ap") != "ap" or x.get("device") not in accese:
+                        continue
+                    cifra = str(x.get("encryption") or "none").split("+")[0]
+                    tipo = "aperta" if cifra in ("none", "owe") else "password" if cifra.startswith(("psk", "sae")) else "altro"
+                    chiavi = {(None, str(x.get("key") or ""))} if tipo == "password" else {(None, "")}
+                    if tipo == "password":
+                        per_vlan = _chiavi_station(a["sezioni"], nome)
+                        chiavi = {k for k in chiavi if k[1]} | per_vlan or chiavi
+                    trovate |= {(tipo, chiave, x.get("hidden") == "1", vlan) for vlan, chiave in chiavi}
+            for tipo, chiave, nascosta, vlan in trovate:
+                v = out.setdefault((ssid, tipo, chiave, nascosta, vlan), {"ssid": ssid, "vlan": vlan, "chiave": chiave, "tipo": tipo,
+                                                                   "nascosta": nascosta, "ap": []})
+                v["ap"].append(a["nome"])
+    return sorted(out.values(), key=lambda v: (v["ssid"].lower(), v["vlan"] or 0, v["ap"]))
+
+
 async def scrivi_ap(ow, device_id: str, scelte: dict[str, str | None], templates: list[str] | None = None) -> None:
     """Un'unica modifica all'AP: per ogni sezione wifi-iface "disabled" 0/1, o None per togliere la scelta;
     e, se dati, i template. Le sezioni wifi-device (radio) restano come sono."""

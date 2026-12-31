@@ -94,6 +94,76 @@ def test_api_reti_e_assegnazione(monkeypatch):
     assert "password123" not in str(r)
 
 
+def test_accessi_password_da_template_e_da_ap():
+    modello = {"id": "r", "config": reti.costruisci("Lab", "password123", 30, True)}
+    acceso, spento = {"acceso": True, "fissa": False}, {"acceso": False, "fissa": False}
+    sez = {"a": {"ssid": "Locale", "device": "radio0", "encryption": "psk2+ccmp", "key": "chiave-ap1", "hidden": "1"},
+           "b": {"ssid": "Cieca", "device": "radio0", "encryption": "psk2"},
+           "c": {"ssid": "Aperta", "device": "radio0"},
+           "d": {"ssid": "Ufficio", "device": "radio0", "encryption": "wpa2", "key": "segreto-radius"},
+           "e": {"ssid": "Spenta", "device": "radio0", "encryption": "psk2", "key": "password123"},
+           "f": {"ssid": "Casa", "device": "radio0", "encryption": "psk2", "key": "password123"}}
+    bande = {x["ssid"]: {"radio0": spento if x["ssid"] == "Spenta" else acceso} for x in sez.values()}
+    ap = [{"nome": "ap1", "sezioni": sez, "assegnati": ["r"], "bande": {**bande, "Lab": {"radio0": acceso}}},
+          {"nome": "ap2", "assegnati": [], "bande": {"Locale": {"radio0": acceso}},
+           "sezioni": {"a": {**sez["a"], "key": "chiave-ap2"}}}]
+    r = reti.accessi(ap, [modello], {"Casa"})
+    assert [(v["ssid"], v["tipo"], v["chiave"], v["nascosta"], v["ap"]) for v in r] == [
+        ("Aperta", "aperta", "", False, ["ap1"]), ("Cieca", "password", "", False, ["ap1"]),
+        ("Lab", "password", "password123", False, ["ap1"]), ("Locale", "password", "chiave-ap1", True, ["ap1"]),
+        ("Locale", "password", "chiave-ap2", True, ["ap2"]), ("Ufficio", "altro", "", False, ["ap1"])]
+
+
+def test_accessi_una_password_per_vlan():
+    st = {".type": "wifi-station", "iface": "multi"}
+    sez = {"multi": {"ssid": "Multi", "device": "radio0", "encryption": "psk2"},
+           "s20": {**st, "key": "chiave-venti", "vid": "20"}, "s10": {**st, "key": "chiave-dieci", "vid": "10"},
+           "uno": {**st, "key": "solo-un-mac", "vid": "10", "mac": "aa:bb:cc:dd:ee:ff"},
+           "altra": {**st, "iface": "altra", "key": "non-mia-123", "vid": "30"}}
+    r = reti.accessi([{"nome": "ap1", "sezioni": sez, "assegnati": [], "bande": {"Multi": {"radio0": {"acceso": True}}}}], [], set())
+    assert [(v["vlan"], v["chiave"]) for v in r] == [(10, "chiave-dieci"), (20, "chiave-venti")]
+
+
+def test_api_accessi(monkeypatch):
+    from owlnest import main
+    modello = {"id": "r", "name": f"{reti.PREFISSO}Lab", "config": reti.costruisci("Lab", "password123", 30, True)}
+
+    class OW:
+        async def _tutti(self, path):
+            return [modello]
+
+        async def gruppo(self, nome):
+            return {"id": "g", "templates": [], "context": {main.K_ssid: "Casa"}}
+
+        async def template_id(self, nome):
+            return None
+
+    async def templates_di(ow, d):
+        return {}, ["r"]
+
+    class AP:
+        async def call(self, obj, metodo, args=None):
+            return {"values": {"radio0": {".type": "wifi-device"},
+                               "a": {"ssid": "Locale", "device": "radio0", "encryption": "psk2", "key": "chiave-ap1"},
+                               "b": {"ssid": "Cieca", "device": "radio0", "encryption": "psk2"},
+                               "c": {"ssid": "Casa", "device": "radio0", "encryption": "psk2", "key": "password123"}}}
+
+    class Spento:
+        async def call(self, *a):
+            raise OSError("spento")
+
+    monkeypatch.setattr(main, "utente", lambda r: "u")
+    monkeypatch.setitem(main.ctx, "ow", OW())
+    monkeypatch.setitem(main.ctx, "aps", {"ap1": AP(), "ap2": Spento()})
+    monkeypatch.setitem(main.stato, "ap", {"ap1": {}, "ap2": {}})
+    monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied"}])
+    monkeypatch.setattr(reti, "templates_di", templates_di)
+    r = asyncio.run(main.api_reti_accessi(None))
+    assert [(v["ssid"], v["chiave"], bool(v["qr"])) for v in r["reti"]] == [
+        ("Cieca", "", False), ("Lab", "password123", True), ("Locale", "chiave-ap1", True)]
+    assert r["non_letti"] == ["ap2"]
+
+
 def test_errore_di_openwisp_non_mostra_la_password(monkeypatch):
     class OW:
         def __init__(self):

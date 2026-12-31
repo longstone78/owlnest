@@ -1482,6 +1482,36 @@ async def api_reti(request: Request):
             "altre": [{"ssid": s, "ap": v} for s, v in sorted(altre.items())]}
 
 
+@app.get("/api/reti/accessi")
+async def api_reti_accessi(request: Request):
+    """Password e QR delle reti accese oltre a quella di casa e agli ospiti, che hanno già il loro riquadro.
+    Separato da /api/reti, che le password non le manda mai."""
+    utente(request)
+    ow = _ow()
+    tutti = await ow._tutti("controller/template/")
+    modelli = await reti.elenco(ow)
+    g = await ow.gruppo(GRUPPO_WIFI)
+    c = g.get("context") or {}
+    escluse = {c.get(K_ssid)}
+    if await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or []):
+        escluse.add(c.get(K_ospiti_ssid))
+    registrati = dict(_ap_openwisp())
+    nomi = list(dict.fromkeys([*registrati, *ctx.get("aps", {})]))
+    lette = await asyncio.gather(*(_wireless_o_niente(n) for n in nomi))
+    ap = []
+    for n, (_, sezioni) in zip(nomi, lette):
+        d = registrati.get(n)
+        in_ow = bool(d and d.get("config"))
+        conf, assegnati = await reti.templates_di(ow, d["id"]) if in_ow else ({}, [])
+        ap.append({"nome": n, "sezioni": sezioni, "assegnati": assegnati,
+                   "bande": reti.stato_radio(sezioni, conf, tutti if in_ow else [], assegnati)})
+    voci = reti.accessi(ap, modelli, escluse)
+    for v in voci:
+        leggibile = v["chiave"] or v["tipo"] == "aperta"
+        v["qr"] = qr_svg(qr_wifi(v["ssid"], v["chiave"], v["nascosta"])) if leggibile else None
+    return {"reti": voci, "non_letti": [n for n, (radio, _) in zip(nomi, lette) if not radio]}
+
+
 async def _wireless(nome: str) -> tuple[dict, dict]:
     """(radio, reti) dalla configurazione dell'AP, con una sola lettura."""
     v = (await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "wireless"})).get("values") or {}
