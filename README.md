@@ -28,7 +28,7 @@ English · [Italiano](README.it.md)
 | VLAN networks | extra Wi‑Fi networks, each on its own VLAN, assigned AP by AP from a matrix. The AP only bridges: create the VLAN from the VLAN page or on your router, and tag the switch ports (tagged frames are also visible to the other `br-lan` ports) | one OpenWISP template per network |
 | VLAN and DHCP | create a VLAN on OPNsense with its own DHCP range and Internet-only firewall rules, and remove it; change the DHCP range of the LAN and of those VLANs; internal IPv6 per network (**to be tested**) | OPNsense |
 | Access points | channel, width and power per radio; live clients, move a client to another AP/band (802.11v), disconnect, channel scan, reboot, add a new AP with one command | ubus (rpcd) |
-| Presence | every known device appears in Home Assistant as a `device_tracker` (home / not_home, with a grace delay), to arm the alarm when no phone is home. **To be tested** | MQTT discovery |
+| Presence | every known device appears in Home Assistant as `device_tracker.owlnest_<name>_<end of MAC>` (home / not_home, with a grace delay), to arm the alarm when no phone is home. **To be tested** | MQTT discovery |
 | Events | Wi‑Fi connects and disconnects, OpenWISP alerts | OpenWISP monitoring |
 | Diagnostics | read-only check of how the network works and of its security | all sources |
 | Port forwards | open/pause/close ports, only to devices with a fixed IP | OPNsense NAT |
