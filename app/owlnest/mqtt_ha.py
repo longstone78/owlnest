@@ -7,13 +7,29 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+import unicodedata
 
 import aiomqtt
 
 PREFISSO = "homeassistant"
 BASE = "owlnest"
 T_STATO = f"{BASE}/stato"
+
+
+def id_proposto(nome: str, mac: str) -> str:
+    """Id che HA dà all'entità quando la crea: nome del dispositivo più la fine del MAC, così due "iPhone" si distinguono.
+
+    Senza id proposto HA usa solo il nome e aggiunge un numero progressivo (iphone_11), che sembra un modello.
+    HA lo guarda solo alla creazione: le entità che ci sono già, e quelle rinominate a mano, non cambiano.
+    """
+    m = mac.replace(":", "").lower()
+    ascii_ = unicodedata.normalize("NFKD", nome).encode("ascii", "ignore").decode().lower()
+    n = re.sub(r"[^a-z0-9]+", "_", ascii_).strip("_")
+    if not n or n.replace("_", "") == m:  # nome ancora sconosciuto: owlnest mostra il MAC
+        return f"device_tracker.owlnest_{m}"
+    return f"device_tracker.owlnest_{n}_{m[-6:]}"
 
 
 class Ponte:
@@ -35,7 +51,8 @@ class Ponte:
             home = d["online"] or (mac in self.visto and ora - self.visto[mac] < self.ritardo)
             t = f"{BASE}/tracker/{i}"
             coda.append((f"{PREFISSO}/device_tracker/owlnest_{i}/config", json.dumps({
-                "name": None, "unique_id": f"owlnest_{i}", "source_type": "router",
+                "name": None, "unique_id": f"owlnest_{i}", "default_entity_id": id_proposto(d["nome"], mac),
+                "source_type": "router",
                 "state_topic": f"{t}/stato", "json_attributes_topic": f"{t}/attr",
                 "payload_home": "home", "payload_not_home": "not_home",
                 "availability_topic": T_STATO,
