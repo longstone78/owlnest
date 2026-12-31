@@ -47,3 +47,28 @@ def test_id_proposto_nella_discovery():
     cfg = json.loads(m["homeassistant/device_tracker/owlnest_aabbccddeeff/config"])
     assert cfg["default_entity_id"] == "device_tracker.owlnest_telefono_ddeeff"
     assert cfg["unique_id"] == "owlnest_aabbccddeeff"  # invariato: HA ritrova le entità che ha già
+
+
+def test_coordinate_casa_solo_se_home():
+    p = Ponte(180, avvio=0, casa=(10.5, 20.5))
+    attr = lambda msgs: json.loads(dict(msgs)["owlnest/tracker/aabbccddeeff/attr"])
+    a = attr(p.messaggi([D], 10))
+    assert (a["latitude"], a["longitude"], a["gps_accuracy"]) == (10.5, 20.5, 0)
+    fuori = attr(p.messaggi([{**D, "online": False}], 500))
+    assert fuori["latitude"] is None and fuori["longitude"] is None  # HA azzera la posizione con null
+    assert "latitude" not in attr(Ponte(180, avvio=0).messaggi([D], 10))
+
+
+def test_wifi_perso_ma_arp_ancora_presente():
+    p = Ponte(180, avvio=0)
+    p.messaggi([D], 10)
+    arp = {**D, "wifi": None}  # l'AP non lo vede piu', OPNsense si'
+    assert stati(p.messaggi([arp], 100)) == {}  # ancora nel ritardo
+    assert stati(p.messaggi([arp], 200)) == {"owlnest/tracker/aabbccddeeff/stato": "not_home"}
+
+
+def test_cablato_resta_online_con_arp():
+    p = Ponte(180, avvio=0)
+    cav = {**D, "wifi": None}
+    p.messaggi([cav], 10)
+    assert stati(p.messaggi([cav], 1000)) == {}
