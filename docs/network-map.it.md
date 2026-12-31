@@ -207,8 +207,10 @@ suo nome a `DRIVER_NOMI` in `app/owlnest/main.py`. Un driver gira come root: leg
 - `data/credenziali.json` (permessi 600): gli accessi inseriti in *Dispositivi da analizzare*. Si eliminano dalla pagina.
 - `data/scoperta_richiesta.json`: una copia degli accessi noti, da quando premi il pulsante a quando la sonda la legge.
 - `data/scoperta.json`: niente password, ma contiene le community SNMP che hanno funzionato.
+- `data/password.json` (permessi 600): le password che scrivi nella pagina *Password*. owlnest le conserva e basta, non le usa per entrare.
 
-La pagina non mostra più una password salvata. Lascia leggere `data/` solo a chi amministra l'host.
+Le password salvate sono in chiaro nei file. La pagina *Password* le mostra solo dopo un codice nuovo dell'app di
+autenticazione, e il registro lo annota. Lascia leggere `data/` solo a chi amministra l'host.
 I driver non verificano il certificato dell'apparato, e quello OpenWrt ripiega su HTTP in chiaro se HTTPS non risponde:
 usali solo in una LAN di cui ti fidi.
 

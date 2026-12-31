@@ -32,6 +32,17 @@ Remove the template from the device in OpenWISP to take the permission back. Wit
 ap/permesso-vlan.sh root@192.168.1.11
 ```
 
+## The password of the owlnest user
+
+Every access point has its own password for the rpcd user, so a leak concerns one device only. A new access point gets it from
+the install command. One that still has the common `UBUS_HUB_PASSWORD` gets its own by itself, when it answers and is in OpenWISP:
+the template `owlnest Password` carries a script that can only change the password of that user, and the permission to run it.
+Until the new password works, owlnest keeps using the old one. Without OpenWISP the common password stays.
+
+The passwords are in `data/ap_password.json` (mode 600): **back it up**. If it is lost, or you go back to an owlnest version
+that does not know it, owlnest cannot enter those access points any more: run `ap/setup-ap.sh` again to put back the
+common password. `ap/check-ubus.sh` uses the common one; set `AP_PASSWORD` to try another.
+
 ## VLANs of the ports
 
 The first change on an AP without VLANs turns on VLAN filtering on `br-lan`: every port stays on VLAN 1 without tag,

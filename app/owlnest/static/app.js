@@ -55,7 +55,7 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-function mostraLogin() { clearInterval(timer); timer = null; $("#app").hidden = true; $("#login").hidden = false; chiediFidato(); }
+function mostraLogin() { chiudiPassword(); clearInterval(timer); timer = null; $("#app").hidden = true; $("#login").hidden = false; chiediFidato(); }
 
 async function aggiorna() {
   try {
@@ -309,7 +309,7 @@ function formAccesso(ip, tipo) {
       <label>Utente<input name="utente" autocomplete="off" maxlength="64"></label>
       <label>Password<input name="password" type="password" autocomplete="new-password" maxlength="128"></label>
       <button class="btn" type="submit">${esc(t("Salva e prova"))}</button>
-      <p class="muted nota">${esc(t("Utente e password restano salvati in owlnest e non si mostrano più. Per OPNsense: utente = chiave API, password = segreto API."))}</p>
+      <p class="muted nota">${esc(t("Utente e password restano salvati in owlnest: si rivedono nella pagina Password, con il codice. Per OPNsense: utente = chiave API, password = segreto API."))}</p>
       <p class="msg" id="m-acc"></p>
     </form></details></div>`;
 }
@@ -494,6 +494,7 @@ async function disegnaRegistro() {
 function pagina() {
   const p = (location.hash || "#panoramica").slice(1);
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
+  if (p !== "password") chiudiPassword();
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
   if (p === "mappa") { disegnaMappa(); caricaScoperta(); }
@@ -739,6 +740,87 @@ document.addEventListener("click", (ev) => {
   if (e && dati?.dispositivi.some((d) => d.mac === e.dataset.mac)) dettaglio(e.dataset.mac);
   else if (i || e) { const d = (i || e).dataset; dettaglioIp(d.ip || "", d.nome || "", d.chiave, d.tipo, d.annuncio); }
 });
+
+// --- password degli apparati: arrivano solo dopo un codice 2FA, restano in memoria 3 minuti e mai nella pagina chiusa ---
+let pwd = null, pwdTimer = null;
+const PWD_USI = { api: "chiave e segreto API, non l'accesso alla pagina", servizio: "utente creato per owlnest, non root", condivisa: "utente creato per owlnest, non root: password ancora uguale su più access point", ssh: "accesso SSH", snmp: "community SNMP", web: "accesso web" };
+
+function chiudiPassword() {
+  clearTimeout(pwdTimer); pwd = null;
+  $("#pwd-righe").innerHTML = ""; $("#pwd-aperte").hidden = true; $("#pwd-chiuse").hidden = false;
+  if ($("#f-pwd").elements.id.value) svuotaFormPassword();
+}
+function svuotaFormPassword() {
+  $("#f-pwd").reset(); $("#f-pwd").elements.id.value = "";
+  $("#pwd-titolo").textContent = "Aggiungi una password"; $("#pwd-annulla").hidden = true;
+}
+
+function disegnaPassword() {
+  const righe = [...pwd.mie.map((v) => ({ ...v, mia: true })), ...pwd.note];
+  pwd.righe = righe;
+  $("#pwd-righe").innerHTML = righe.map((v, i) => `<tr><td><span translate="no">${esc(v.nome || ACC_DRIVER_ETICHETTE[v.driver] || v.indirizzo)}</span><span class="sub mono" translate="no">${esc(v.indirizzo)}</span>
+      ${v.uso ? `<span class="sub">${esc(PWD_USI[v.uso])}</span>` : ""}${v.nota ? `<span class="sub" translate="no">${esc(v.nota)}</span>` : ""}</td>
+    <td><span class="mono pwd-testo" translate="no">${esc(v.utente || "—")}</span></td>
+    <td>${v.password ? `<span class="mono pwd-testo" translate="no">${esc(v.password)}</span>` : `<span class="muted">non salvata in owlnest</span>`}</td>
+    <td><div class="celle-btn">${v.password ? `<button class="btn piccolo grigio" type="button" data-pwd="copia" data-i="${i}">Copia</button>` : `<button class="btn piccolo" type="button" data-pwd="scrivi" data-i="${i}">Aggiungi</button>`}
+      ${v.mia ? `<button class="btn piccolo grigio" type="button" data-pwd="scrivi" data-i="${i}">Modifica</button><button class="btn piccolo rosso" type="button" data-pwd="elimina" data-i="${i}">Elimina</button>` : ""}</div></td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">Nessuna password salvata.</td></tr>`;
+}
+
+$("#f-pwd-apri").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, b = f.querySelector("button");
+  b.disabled = true; msg("#m-pwd", "");
+  try {
+    const r = await api("/api/password/mostra", { method: "POST", body: JSON.stringify({ codice: f.elements.codice.value }) });
+    if (location.hash === "#password") {   // nel frattempo si puo' aver cambiato pagina
+      pwd = r; disegnaPassword();
+      $("#pwd-chiuse").hidden = true; $("#pwd-aperte").hidden = false;
+      clearTimeout(pwdTimer); pwdTimer = setTimeout(chiudiPassword, 180000);
+    }
+  } catch (e) { msg("#m-pwd", e.message, "err"); }
+  f.reset(); b.disabled = false;
+};
+$("#pwd-nascondi").onclick = chiudiPassword;
+$("#pwd-annulla").onclick = svuotaFormPassword;
+
+$("#pwd-righe").onclick = async (ev) => {
+  const b = ev.target.closest("[data-pwd]");
+  if (!b) return;
+  const v = pwd.righe[b.dataset.i];
+  if (b.dataset.pwd === "copia") {
+    try { await navigator.clipboard.writeText(v.password); msg("#m-pwd", "Password copiata.", "ok"); }
+    catch { msg("#m-pwd", "Il browser non permette di copiare: seleziona la password a mano.", "err"); }
+  } else if (b.dataset.pwd === "scrivi") {
+    const e = $("#f-pwd").elements;
+    for (const k of ["id", "nome", "indirizzo", "utente", "password", "nota"]) e[k].value = v[k] || "";
+    if (v.mia) $("#pwd-titolo").textContent = "Modifica la password";
+    $("#pwd-annulla").hidden = false; e.password.focus();
+  } else if (confirm(t("Elimino questa password da owlnest? Non si può recuperare."))) {
+    try {
+      await api(`/api/password/${v.id}/elimina`, { method: "POST", body: "{}" });
+      msg("#m-pwd", "Password eliminata.", "ok");
+      if ($("#f-pwd").elements.id.value === v.id) svuotaFormPassword();
+      if (pwd) { pwd.mie = pwd.mie.filter((x) => x.id !== v.id); disegnaPassword(); }
+    } catch (e) { msg("#m-pwd", e.message, "err"); }
+  }
+};
+
+$("#f-pwd").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const voce = Object.fromEntries(new FormData(ev.target)), b = ev.target.querySelector("button[type=submit]");
+  b.disabled = true;
+  try {
+    const r = await api("/api/password", { method: "POST", body: JSON.stringify(voce) });
+    svuotaFormPassword(); msg("#m-pwd", "Password salvata.", "ok");
+    if (pwd) {
+      pwd.mie = [...pwd.mie.filter((x) => x.id !== r.id), { ...voce, id: r.id }];
+      pwd.note = pwd.note.filter((x) => x.password || x.indirizzo !== voce.indirizzo.trim());
+      disegnaPassword();
+    }
+  } catch (e) { msg("#m-pwd", e.message, "err"); }
+  b.disabled = false;
+};
 
 // --- fase 2b: porte aperte, VPN, aggiornamenti e backup ----------------------
 function msg(sel, testo, tipo = "") { const m = $(sel); m.className = `msg ${tipo}`; m.textContent = testo; }

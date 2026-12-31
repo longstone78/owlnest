@@ -311,6 +311,25 @@ def porta_mossa(prove: list, atteso: float) -> str:
     return comuni.pop() if len(comuni) == 1 else ""
 
 
+def password_ap() -> dict:
+    """{nome AP: password} scritte da owlnest; chi non c'e' ha ancora quella comune del .env."""
+    try:
+        return json.loads((DATA / "ap_password.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _entra_ap(entra, password: list) -> str:
+    """Prova le password in ordine: mentre owlnest la cambia puo' valere ancora quella vecchia."""
+    prove = [p for p in password if p] or [""]
+    for p in prove[:-1]:
+        try:
+            return entra(p)
+        except Exception:   # noqa: BLE001 - decide l'ultima
+            pass
+    return entra(prove[-1])
+
+
 def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_conto, attesa=time.sleep) -> dict:
     """{nome AP: {"ip", "su": [porte con un cavo], "porte": {mac: porta}}} per gli access point con almeno due cavi collegati."""
     from drivers.openwrt import _entra, _ubus_di
@@ -318,7 +337,7 @@ def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_co
     for a in ap:
         try:
             ubus = _ubus_di(a["ip"])
-            sid = _entra(ubus, {"utente": env.get("UBUS_HUB_USER", ""), "password": env.get("UBUS_HUB_PASSWORD", "")})
+            sid = _entra_ap(lambda p: _entra(ubus, {"utente": env.get("UBUS_HUB_USER", ""), "password": p}), [password_ap().get(a["nome"]), env.get("UBUS_HUB_PASSWORD", "")])
             def entrati(ubus=ubus, sid=sid):
                 return {k: v["statistics"]["rx_bytes"] for k, v in ubus(sid, "network.device", "status").items()
                         if v.get("devtype") in ("dsa", "ethernet") and v.get("carrier") and v.get("statistics")}

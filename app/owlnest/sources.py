@@ -75,6 +75,7 @@ class UbusAP:
 
     def __init__(self, nome: str, url: str, user: str, password: str, ca: str | bool = True):
         self.nome, self.url, self.user, self.password = nome, url, user, password
+        self.riserva = ""   # provata se la prima e' rifiutata: durante il cambio di password valgono tutte e due
         self.sid: str | None = None
         self.c = httpx.AsyncClient(timeout=6, verify=ca)
 
@@ -90,6 +91,10 @@ class UbusAP:
 
     async def _login(self) -> None:
         code, data = await self._rpc(SESSIONE_NULLA, "session", "login", {"username": self.user, "password": self.password})
+        if code == 6 and self.riserva:
+            code, data = await self._rpc(SESSIONE_NULLA, "session", "login", {"username": self.user, "password": self.riserva})
+            if code == 0:
+                self.password, self.riserva = self.riserva, self.password
         if code != 0:
             raise RuntimeError(f"login ubus fallito su {self.nome} (codice {code})")
         self.sid = data["ubus_rpc_session"]
@@ -106,6 +111,16 @@ class UbusAP:
         if code != 0:
             raise RuntimeError(f"{self.nome}: {obj}.{metodo} -> codice {code}")
         return data or {}
+
+    async def accetta(self, password: str) -> bool:
+        """L'AP fa entrare con questa password? Non cambia quella in uso."""
+        return (await self._rpc(SESSIONE_NULLA, "session", "login", {"username": self.user, "password": password}))[0] == 0
+
+    async def esegui_script(self, percorso: str, parametro: str) -> bool:
+        """Lancia uno script sull'AP con una sessione nuova, perche' rpcd legge i permessi al login. False se manca o e' vietato."""
+        await self._login()
+        code, d = await self._rpc(self.sid, "file", "exec", {"command": percorso, "params": [parametro]})
+        return code == 0 and (d or {}).get("code") == 0
 
     # --- azioni istantanee (gruppo ACL owlnest-act) ---
     async def disconnetti(self, iface: str, mac: str, ban_ms: int = 0) -> None:

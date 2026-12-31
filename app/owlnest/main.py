@@ -34,6 +34,8 @@ from . import config
 from .mappa import costruisci as costruisci_mappa, ssid_vlan_da_uci
 from . import firmware as fw
 from . import permesso_vlan
+from . import password_ap
+from . import promemoria
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .dhcp import DHCP
@@ -115,7 +117,9 @@ def _calcola_traffico(contatori: dict) -> None:
 def avvia_ap(nome: str, url: str) -> None:
     """Crea il client ubus di un AP e il suo ciclo di lettura ogni 5 s (anche per AP aggiunti a caldo)."""
     e = os.environ
-    ap = UbusAP(nome, url, e["UBUS_HUB_USER"], e["UBUS_HUB_PASSWORD"], config.ca_casa())
+    comune, propria = e["UBUS_HUB_PASSWORD"], password_ap.leggi().get(nome)
+    ap = UbusAP(nome, url, e["UBUS_HUB_USER"], propria or comune, config.ca_casa())
+    ap.riserva = comune if propria else ""
     ctx["aps"][nome] = ap
 
     async def f():
@@ -126,6 +130,19 @@ def avvia_ap(nome: str, url: str) -> None:
             ap.sid = None
             raise
     ctx["compiti"].append(asyncio.create_task(ciclo(f"ap:{nome}", 5, f)))
+
+
+async def password_diverse() -> None:
+    """Da' una password propria a ogni AP che risponde e ha ancora quella comune. Chi non risponde o non e' in OpenWISP resta com'e'."""
+    registrati, proprie = dict(_ap_openwisp()), password_ap.leggi()
+    for nome, ap in list(ctx["aps"].items()):
+        if ap.password == proprie.get(nome) or not (stato["ap"].get(nome) or {}).get("online"):
+            continue
+        try:
+            if await password_ap.passo(ap, ctx.get("ow"), (registrati.get(nome) or {}).get("id")):
+                ctx["reg"].annota(utente="owlnest", ip="", azione="password propria per l'access point", oggetto=nome, dettagli={}, esito="ok")
+        except Exception as e:   # noqa: BLE001 - un AP che non riesce non ferma gli altri: vale ancora la password di prima
+            log.warning("password di %s non cambiata: %s", nome, type(e).__name__)
 
 
 @asynccontextmanager
@@ -208,6 +225,7 @@ async def lifespan(app: FastAPI):
         compiti.append(asyncio.create_task(ciclo("adguard", 60, f_adguard, ritardo=35)))
     if ow:
         compiti.append(asyncio.create_task(ciclo("openwisp", 30, f_ow)))
+        compiti.append(asyncio.create_task(ciclo("password-ap", 60, password_diverse, ritardo=60)))
     if e.get("MQTT_HOST"):
         compiti.append(asyncio.create_task(mqtt_ha.esegui(dispositivi_correnti, e, lambda x: _errore("mqtt", x))))
     yield
@@ -855,7 +873,7 @@ def _accessi_noti() -> list[dict]:
     if e.get("OPNSENSE_URL"):
         add(e["OPNSENSE_URL"], "opnsense", utente=e.get("OPNSENSE_KEY", ""), password=e.get("OPNSENSE_SECRET", ""))
     for a in ctx["aps"].values():
-        add(a.url, "openwrt", utente=e.get("UBUS_HUB_USER", ""), password=e.get("UBUS_HUB_PASSWORD", ""))
+        add(a.url, "openwrt", utente=e.get("UBUS_HUB_USER", ""), password=getattr(a, "password", e.get("UBUS_HUB_PASSWORD", "")))
     for v in accessi_env.leggi(accessi_env.percorso_env()):   # quelli inseriti dalla scheda del dispositivo: sostituiscono i precedenti dello stesso IP
         out = [o for o in out if o["ip"] != v["ip"]]
         out.append({"id": f"env:{v['ip']}", "ip": v["ip"], "tipo": "web", "driver": v.get("driver", ""), "utente": v.get("utente", ""), "password": v.get("password", "")})
@@ -1176,6 +1194,80 @@ def conferma_codice(request: Request, dati: dict) -> None:
 
 
 # --- porte aperte -------------------------------------------------------------
+def _nomi_per_ip() -> dict[str, str]:
+    """{ip: nome mostrato} con le stesse regole delle altre pagine."""
+    disp = dispositivi_correnti()
+    scelti = _nomi_scelti()
+    out = {x["ip"]: x["nome"] for x in sorted(disp, key=lambda x: x["online"]) if x.get("ip")}   # a pari indirizzo vale chi e' acceso
+    return {**out, **{k: nomi_unici._nome(a, {}, *scelti) for k, a in _apparati(disp).items() if re.fullmatch(r"[0-9.]+", k)}}
+
+
+def _password_note() -> list[dict]:
+    """Le password che owlnest usa per entrare negli apparati. "uso" dice a che serve quella di un utente creato apposta per owlnest."""
+    nomi, out = _nomi_per_ip(), []
+    for v in _accessi_noti():
+        auto, driver = v["id"].startswith("auto:"), v.get("driver", "")
+        uso = "api" if driver == "opnsense" else "" if not auto or driver != "openwrt" else "condivisa" if v.get("password") == os.environ.get("UBUS_HUB_PASSWORD") else "servizio"
+        out.append({"nome": nomi.get(v["ip"], ""), "indirizzo": v["ip"], "driver": driver, "utente": v.get("utente", ""), "password": v.get("password", ""), "uso": uso})
+    for c in _json_o_none(_porte_file("credenziali.json")) or []:
+        out.append({"nome": "" if c["ip"] == "*" else nomi.get(c["ip"], ""), "indirizzo": c["ip"], "driver": "", "utente": c.get("utente", ""),
+                    "password": c.get("password") or c.get("community", ""), "uso": c["tipo"]})
+    if os.environ.get("ADGUARD_PASSWORD"):
+        out.append({"nome": "AdGuard Home", "indirizzo": urlsplit(os.environ.get("ADGUARD_URL", "")).netloc, "driver": "",
+                    "utente": os.environ.get("ADGUARD_USER", ""), "password": os.environ["ADGUARD_PASSWORD"], "uso": ""})
+    return out
+
+
+@app.post("/api/password/mostra")
+async def api_password_mostra(request: Request, response: Response):
+    """Tutte le password degli apparati, con un codice 2FA nuovo. Nel registro va solo che sono state mostrate."""
+    u = scrittura(request)
+    conferma_codice(request, await request.json())
+    try:
+        mie = promemoria.leggi(_porte_file("password.json"))
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    note = _password_note()
+    coperti = {v["indirizzo"] for v in mie}
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password degli apparati mostrate", oggetto="", dettagli={}, esito="ok")
+    response.headers["Cache-Control"] = "no-store"
+    return {"mie": mie, "note": [v for v in note if v["password"] or v["indirizzo"] not in coperti]}
+
+
+@app.post("/api/password")
+async def api_password_salva(request: Request):
+    """Aggiunge o cambia una password scritta dall'utente. Non la manda all'apparato."""
+    u = scrittura(request)
+    dati = await request.json()
+    vid = str(dati.get("id") or "")
+    try:
+        voce = promemoria.pulisci(dati)
+        nuovo = promemoria.salva(_porte_file("password.json"), voce, vid)
+    except KeyError as e:
+        raise HTTPException(404, "questa password non c'è più") from e
+    except json.JSONDecodeError as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except OSError as e:
+        raise HTTPException(500, "non riesco a scrivere il file delle password") from e
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password di un apparato salvata", oggetto=voce["nome"], dettagli={"utente": voce["utente"]}, esito="ok")
+    return {"ok": True, "id": nuovo}
+
+
+@app.post("/api/password/{vid}/elimina")
+async def api_password_elimina(vid: str, request: Request):
+    u = scrittura(request)
+    try:
+        nome = promemoria.elimina(_porte_file("password.json"), vid)
+    except KeyError as e:
+        raise HTTPException(404, "questa password non c'è più") from e
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password di un apparato eliminata", oggetto=nome, dettagli={}, esito="ok")
+    return {"ok": True}
+
+
 @app.get("/api/inoltri")
 async def api_inoltri(request: Request):
     utente(request)
@@ -2131,14 +2223,15 @@ async def api_ap_nuovo(request: Request):
             token_ap.pop(t)
     t = secrets.token_urlsafe(18)
     hub = config.url_per_ap()
+    password = password_ap.nuova()   # ogni AP ha la sua: si salva quando l'AP si registra
     script = script_installa_ap(url_hub=hub, token=t, acl_json=config.adatta((BASE / "owlnest.acl.json").read_text()),
-                                hub_user=e["UBUS_HUB_USER"], hub_password=e["UBUS_HUB_PASSWORD"],
+                                hub_user=e["UBUS_HUB_USER"], hub_password=password,
                                 openwisp_url=config.openwisp_agent_url(), rebind=config.openwisp_dominio_rebind(),
                                 shared_secret=e["OPENWISP_SHARED_SECRET"],
                                 ca_pem=Path(config.ca_casa()).read_text(),
                                 firmware_sh=(BASE / "ap-firmware.sh").read_text())
     sha = hashlib.sha256(script.encode()).hexdigest()
-    token_ap[t] = {"scade": time.time() + TOKEN_AP_MIN * 60, "script": script, "utente": u}
+    token_ap[t] = {"scade": time.time() + TOKEN_AP_MIN * 60, "script": script, "utente": u, "password": password}
     comando = (f"wget -q -O /tmp/owlnest-ap.sh --no-check-certificate {hub}/ap/installa/{t} && "
                f"echo '{sha}  /tmp/owlnest-ap.sh' | sha256sum -c -s && sh /tmp/owlnest-ap.sh; rm -f /tmp/owlnest-ap.sh")
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="nuovo AP: comando creato", oggetto="-",
@@ -2172,11 +2265,15 @@ async def ap_registrato(t: str, request: Request):
         raise HTTPException(400, "L'IP dichiarato non corrisponde a chi chiama")
     url = f"http://{ip}/ubus"
     gia = next((a.nome for a in ctx["aps"].values() if httpx.URL(a.url).host == ip), None)  # anche se già passato a https
-    if gia:
+    if gia:   # script rilanciato su un AP che c'era gia': adesso ha la password nuova
+        password_ap.salva(gia, v["password"])
+        a = ctx["aps"][gia]
+        a.riserva, a.password, a.sid = a.password, v["password"], None
         token_ap.pop(t, None)
         return Response(f"già presente come {gia}\n", media_type="text/plain")
     if nome in ctx["aps"]:
         nome = f"{nome}-{ip.split('.')[-1]}"
+    password_ap.salva(nome, v["password"])
     ctx["reg"].aggiungi_ap(nome, url)
     avvia_ap(nome, url)
     token_ap.pop(t, None)

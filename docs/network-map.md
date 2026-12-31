@@ -202,8 +202,10 @@ name to `DRIVER_NOMI` in `app/owlnest/main.py`. A driver runs as root: read it b
 - `data/credenziali.json` (mode 600): the logins entered under *Devices to analyse*. You can delete them from the page.
 - `data/scoperta_richiesta.json`: a copy of the known logins, from the moment you press the button until the probe reads it.
 - `data/scoperta.json`: no passwords, but it does contain the SNMP communities that worked.
+- `data/password.json` (mode 600): the passwords you write on the *Password* page. owlnest only keeps them, it never logs in with them.
 
-The page never shows a saved password again. Keep `data/` readable only by people who administer the host.
+Saved passwords are stored in clear text. The *Password* page shows them only after a fresh authenticator code, and the
+change log records it. Keep `data/` readable only by people who administer the host.
 The drivers do not verify the certificate of the device, and the OpenWrt one falls back to plain HTTP if HTTPS does
 not answer: use them only on a LAN you trust.
 
