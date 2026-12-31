@@ -529,7 +529,6 @@
 "Reti Wi‑Fi": "Wi‑Fi networks",
 "Sicurezza": "Security",
 "Sicurezza o banda non valida": "Invalid security or band",
-"Vale per tutti gli access point di casa. Con WPA3 il roaming veloce (802.11r) si spegne.": "Applies to all home access points. With WPA3, fast roaming (802.11r) is turned off.",
 "OpenWISP ha rifiutato la configurazione Wi‑Fi (errore {})": "OpenWISP rejected the Wi‑Fi configuration (error {})",
 "WPA2": "WPA2",
 "Canale e potenza": "Channel and power",
@@ -909,5 +908,17 @@
 "non leggibile dall'access point": "cannot be read from the access point",
 "rete aperta, senza password": "open network, no password",
 "Stampa": "Print",
-"Il nome di questa rete è nascosto: per collegarsi a mano va scritto esattamente così.": "This network's name is hidden: to connect manually, type it exactly like this."
+"Il nome di questa rete è nascosto: per collegarsi a mano va scritto esattamente così.": "This network's name is hidden: to connect manually, type it exactly like this.",
+"Attiva 802.11r": "Turn on 802.11r",
+"Spegni 802.11r": "Turn off 802.11r",
+"Attivo 802.11r per {}? Il Wi‑Fi di questi access point si interrompe per qualche secondo: {}.": "Turn on 802.11r for {}? The Wi‑Fi of these access points stops for a few seconds: {}.",
+"Spengo 802.11r per {}? Il Wi‑Fi di questi access point si interrompe per qualche secondo: {}.": "Turn off 802.11r for {}? The Wi‑Fi of these access points stops for a few seconds: {}.",
+"La rete è accesa, ma 802.11r non si è attivato:": "The network is on, but 802.11r was not turned on:",
+"La rete è accesa, ma 802.11r non si è attivato: {}": "The network is on, but 802.11r was not turned on: {}",
+"Serve la stessa rete, con la stessa password, sicurezza e VLAN, accesa su almeno due access point": "The same network, with the same password, security and VLAN, must be on at least two access points",
+"Vale per tutti gli access point di casa.": "Applies to all home access points.",
+"accendi 802.11r": "turn on 802.11r",
+"spegni 802.11r": "turn off 802.11r",
+"roaming veloce (802.11r) attivo": "fast roaming (802.11r) on",
+"senza 802.11r, perché password, sicurezza o VLAN sono diverse o non leggibili:": "without 802.11r, because password, security or VLAN differ or cannot be read:"
 }
