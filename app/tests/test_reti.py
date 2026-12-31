@@ -197,6 +197,81 @@ def test_rete_senza_vlan_e_lettura_da_uci():
 
 
 
+def _ap_con_password_per_vlan():
+    """La configurazione di un AP con una sola rete e una password per ognuna delle VLAN 10, 20 e 30."""
+    w = {"multi": {".type": "wifi-iface", "device": "radio0", "mode": "ap", "ssid": "Sedi", "encryption": "psk2+ccmp", "dynamic_vlan": "1"}}
+    n = {"lan": {".type": "interface", "device": "br-lan"}}
+    for nome, v in (("a", 10), ("b", 20), ("c", 30)):
+        w[f"v{nome}"] = {".type": "wifi-vlan", "iface": "multi", "name": nome, "vid": str(v), "network": f"sede{nome}"}
+        w[f"s{nome}"] = {".type": "wifi-station", "iface": "multi", "key": f"password-{v}", "vid": str(v)}
+        n[f"br{nome}"] = {".type": "device", "type": "bridge", "name": f"br-{nome}", "ports": [f"lan1.{v}"]}
+        n[f"sede{nome}"] = {".type": "interface", "proto": "none", "device": f"br-{nome}"}
+    return w, n
+
+
+def test_importa_una_rete_con_una_password_per_vlan():
+    w, n = _ap_con_password_per_vlan()
+    d = reti.da_uci(w, "Sedi", n)
+    assert d["chiavi"] == {10: "password-10", 20: "password-20", 30: "password-30"} and d["banda"] == "2g"
+    mandati = []
+
+    class C:
+        async def post(self, path, json):
+            mandati.append(json)
+            return _R({"id": "t"})
+
+        async def put(self, path, json):
+            return await self.post(path, json)
+
+        async def _tutti(self, path):
+            return [{"id": "t", **mandati[0]}] if mandati else []
+
+    ow = C()
+    ow.c = ow
+    asyncio.run(reti.salva(ow, d, "o", None, senza_vlan=True))
+    t = {"id": "t", **mandati[0]}
+    assert reti.leggi(t) == {"id": "t", "ssid": "Sedi", "vlan": None, "vlans": [10, 20, 30], "isola": False,
+                             "nascosta": False, "sicurezza": "wpa2", "banda": "2g"}
+    assert reti.chiavi_di(t) == d["chiavi"]
+    r = reti.accessi([{"nome": "ap", "sezioni": {}, "assegnati": ["t"], "bande": {"Sedi": {"radio0": {"acceso": True}}}}], [t], set())
+    assert [(v["vlan"], v["chiave"]) for v in r] == sorted(d["chiavi"].items())  # un riquadro per VLAN
+    s = reti.sezioni_template(t)
+    assert sorted((x["device"], x["disabled"]) for x in s.values()) == [("radio0", "0"), ("radio1", "1")]
+    # <ifname>-<name> deve stare nei 15 caratteri di Linux, e netjsonconfig fonde le voci con lo stesso name
+    voci = [x for c in (reti.costruisci_multi(n, {4094: "password123", 10: "password456"}, {**d, "banda": ""}) for n in ("A", "B"))
+            for x in c["wireless"]]
+    nomi = [x["name"] for x in voci if x["config_name"] == "wifi-vlan"]
+    ifname = [x["ifname"] for x in voci if x["config_name"] == "wifi-iface"]
+    assert len(set(nomi)) == len(nomi) == 8 and max(map(len, nomi)) + 1 + max(map(len, ifname)) <= 15
+    # Modifica: nome e bande cambiano, le password restano
+    asyncio.run(reti.salva(ow, {"ssid": "Sedi2", "banda": "", "chiave": "", "vlan": ""}, "o", "t"))
+    assert reti.chiavi_di(mandati[1]) == d["chiavi"] and reti.leggi({"id": "t", **mandati[1]})["ssid"] == "Sedi2"
+    with pytest.raises(ErroreAzione):
+        asyncio.run(reti.salva(ow, {"ssid": "Sedi", "chiave": "unapassword"}, "o", "t"))
+
+
+def test_password_per_vlan_che_non_si_sanno_riprodurre():
+    for guasta in (lambda w, n: w["sa"].update(mac="02:00:00:00:00:01"), lambda w, n: n.pop("sedea"),
+                   lambda w, n: w["multi"].update(key="password123", network="lan"), lambda w, n: w["multi"].update(encryption="sae")):
+        w, n = _ap_con_password_per_vlan()
+        guasta(w, n)
+        with pytest.raises(ErroreAzione):
+            reti.da_uci(w, "Sedi", n)
+
+
+def test_importa_una_rete_su_una_vlan_sola():
+    _, n = _ap_con_password_per_vlan()
+    w = {"x": {".type": "wifi-iface", "ssid": "X", "network": "sedea", "encryption": "psk2", "key": "password123", "device": "radio0"}}
+    assert reti.da_uci(w, "X", n)["vlan"] == 10
+
+
+def test_il_pulsante_importa_e_collegato():
+    """Il gestore del pulsante era sparito riscrivendo la pagina: premerlo non faceva niente."""
+    from pathlib import Path
+    js = (Path(reti.__file__).parent / "static" / "app.js").read_text()
+    assert 'data-importa="' in js and 'closest("[data-importa]")' in js and '"/api/reti/importa"' in js
+
+
 def test_vede_vlan_solo_se_fa_da_ponte_sulla_lan_del_router():
     from owlnest.sources import UbusAP
 
@@ -217,8 +292,11 @@ def test_endpoint_importa_e_assegna_chiamano_davvero_l_ap(monkeypatch):
     from owlnest import main
 
     class AP:
+        def __init__(self, chiave, spenta="0"):
+            self.chiave, self.spenta = chiave, spenta
+
         async def call(self, obj, metodo, args=None):
-            return {"values": {"a": {"ssid": "Locale", "network": "lan", "encryption": "psk2+ccmp", "key": "password123"}}}
+            return {"values": {"a": {"ssid": "Locale", "network": "lan", "encryption": "psk2+ccmp", "key": self.chiave, "disabled": self.spenta}}}
 
         async def vede_vlan(self, rete):
             return True
@@ -240,7 +318,7 @@ def test_endpoint_importa_e_assegna_chiamano_davvero_l_ap(monkeypatch):
     fatti = []
 
     async def salva(ow, dati, org, rid, senza_vlan=False):
-        fatti.append((dati["ssid"], senza_vlan))
+        fatti.append((dati["chiave"], senza_vlan))
         return "r"
 
     async def elenco(ow):
@@ -267,12 +345,12 @@ def test_endpoint_importa_e_assegna_chiamano_davvero_l_ap(monkeypatch):
     monkeypatch.setattr(reti, "assegna", assegna)
     monkeypatch.setattr(reti, "templates_di", templates_di)
     monkeypatch.setitem(main.ctx, "ow", OW())
-    monkeypatch.setitem(main.ctx, "aps", {"ap1": AP(), "ap2": AP()})
+    monkeypatch.setitem(main.ctx, "aps", {"vecchio": AP("password-vecchia", "1"), "ap1": AP("password123"), "ap2": AP("password123")})
     monkeypatch.setitem(main.stato, "ap", {"ap1": {"radio": [{"ssid": "Locale"}]}, "ap2": {}})
     monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap2", "id": "d2", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
     asyncio.run(main.api_reti_importa(Richiesta({"ssid": "Locale"})))
     asyncio.run(main.api_reti_assegna("r", "d2", Richiesta({"acceso": True})))
-    assert fatti == [("Locale", True), ("d2", True)]
+    assert fatti == [("password123", True), ("d2", True)]  # dalla rete accesa, non dalla copia spenta
 
 
 def test_spegnere_una_rete_dell_ap_non_la_cancella_e_non_tocca_il_resto():
