@@ -82,7 +82,7 @@ def applica_opzioni(cfg: dict, o: dict) -> dict:
             else:
                 dove[chiave] = valore
         if "mobility_domain" in w:
-            roaming_veloce(w, o.get("roaming", True))
+            roaming_veloce(w, o.get("roaming", bool(w.get("ieee80211r"))))
     return cfg
 
 

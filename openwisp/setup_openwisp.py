@@ -54,7 +54,7 @@ TEMPLATES = json.loads(r"""
      },
      "ft_over_ds": false,
      "ieee80211k": "1",
-     "ieee80211r": true,
+     "ieee80211r": false,
      "bss_transition": "1",
      "mobility_domain": "4e48",
      "ft_psk_generate_local": true
@@ -77,7 +77,7 @@ TEMPLATES = json.loads(r"""
      },
      "ft_over_ds": false,
      "ieee80211k": "1",
-     "ieee80211r": true,
+     "ieee80211r": false,
      "bss_transition": "1",
      "mobility_domain": "4e48",
      "ft_psk_generate_local": true

@@ -1321,19 +1321,18 @@ async function disegnaAccessi() {
 
 let reti = null;
 
-// 802.11r: si accende da solo quando una rete si accende su un secondo AP; il pulsante serve per quelle già accese
-const notaRoaming = ({ roaming: p }) => !p ? "" : `${p.attivo ? `<span class="sub">roaming veloce (802.11r) attivo</span>` : ""}${p.esclusi.length
+// 802.11r: una scelta per ogni rete, spenta di partenza. Ha effetto quando la stessa rete è accesa su almeno due AP
+const notaRoaming = ({ roaming: { scelto, piano: p } }) => !scelto ? "" : `${!p ? `<span class="sub">parte quando la rete è accesa su due access point</span>` : ""}${p?.esclusi.length
   ? `<span class="sub">senza 802.11r, perché password, sicurezza o VLAN sono diverse o non leggibili:</span><span class="sub">${esc(p.esclusi.map(nomeAP).join(", "))}</span>` : ""}`;
-const tastoRoaming = ({ ssid, roaming: p }) => !p?.possibile ? "" : `<button class="btn piccolo grigio" type="button" data-roaming="${esc(ssid)}" data-ap="${esc(p.ap.map(nomeAP).join(", "))}" data-acceso="${p.attivo ? "" : "1"}">${p.attivo ? "Spegni 802.11r" : "Attiva 802.11r"}</button>`;
+const casellaRoaming = (r, fissa) => `<td><input type="checkbox" data-roaming="${esc(r.ssid)}" aria-label="${esc(`${r.ssid} · 802.11r`)}" ${r.roaming.scelto ? "checked" : ""} ${r.ssid ? "" : "disabled"}>${fissa ? "" : notaRoaming(r)}</td>`;
 
-document.addEventListener("click", async (ev) => {
+document.addEventListener("change", async (ev) => {
   const b = ev.target.closest("[data-roaming]");
   if (!b) return;
-  const acceso = !!b.dataset.acceso;
-  if (!confirm(acceso ? `Attivo 802.11r per ${b.dataset.roaming}? Il Wi‑Fi di questi access point si interrompe per qualche secondo: ${b.dataset.ap}.`
-    : `Spengo 802.11r per ${b.dataset.roaming}? Il Wi‑Fi di questi access point si interrompe per qualche secondo: ${b.dataset.ap}.`)) return;
+  if (!confirm(b.checked ? `Attivo 802.11r per ${b.dataset.roaming}? Il Wi‑Fi degli access point che la trasmettono si interrompe per qualche secondo. Alcuni dispositivi vecchi non si collegano più.`
+    : `Spengo 802.11r per ${b.dataset.roaming}? Il Wi‑Fi degli access point che la trasmettono si interrompe per qualche secondo.`)) { b.checked = !b.checked; return; }
   b.disabled = true;
-  try { await api("/api/reti/roaming", { method: "POST", body: JSON.stringify({ ssid: b.dataset.roaming, acceso }) }); }
+  try { await api("/api/reti/roaming", { method: "POST", body: JSON.stringify({ ssid: b.dataset.roaming, acceso: b.checked }) }); }
   catch (e) { alert(e.message); }
   inseguiReti();
 });
@@ -1342,15 +1341,15 @@ async function disegnaReti() {
   disegnaAccessi();
   try { reti = await api("/api/reti"); } catch (e) { $("#reti").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const casa = reti.fisse.find((f) => f.tipo === "casa");
-  const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>
+  const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>${casellaRoaming(f, true)}
     ${reti.ap.map((a) => `<td>${f.tipo === "casa" ? `<input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" data-casa="${esc(a.nome)}" ${casa.ap.includes(a.nome) ? "checked" : ""}>` : ""}${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? caselle(f.ssid, a) : ""}</td>`).join("")}
     <td><button class="btn piccolo grigio" data-rete-mod="${f.tipo}">Modifica</button></td></tr>`).join("");
-  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}${notaRoaming(r)}</td><td>${r.vlans ? `${esc(r.vlans.join(", "))}<span class="sub">una password per VLAN</span>` : r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
+  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlans ? `${esc(r.vlans.join(", "))}<span class="sub">una password per VLAN</span>` : r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>${casellaRoaming(r)}
     ${reti.ap.map((a) => `<td>${caselle(r.ssid, a, r)}</td>`).join("")}
-    <td><div class="celle-btn">${tastoRoaming(r)}<button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
-  const altre = reti.altre.map((r) => `<tr><td>${esc(r.ssid)}<span class="sub">configurata sull'access point</span>${notaRoaming(r)}</td><td>—</td>
-    ${reti.ap.map((a) => `<td>${caselle(r.ssid, a)}</td>`).join("")}<td><div class="celle-btn">${tastoRoaming(r)}<button class="btn piccolo grigio" type="button" data-importa="${esc(r.ssid)}">Importa in owlnest</button></div></td></tr>`).join("");
-  $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
+    <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
+  const altre = reti.altre.map((r) => `<tr><td>${esc(r.ssid)}<span class="sub">configurata sull'access point</span></td><td>—</td>${casellaRoaming(r)}
+    ${reti.ap.map((a) => `<td>${caselle(r.ssid, a)}</td>`).join("")}<td><div class="celle-btn"><button class="btn piccolo grigio" type="button" data-importa="${esc(r.ssid)}">Importa in owlnest</button></div></td></tr>`).join("");
+  $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th><th>802.11r<span class="sub">roaming veloce</span></th>
     ${reti.ap.map((a) => `<th>${esc(nomeAP(a.nome))}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
     <tbody>${fisse}${righe}${altre}</tbody></table></div>`;
   const tb = $("#reti tbody");  // per nome di rete, di qualunque specie

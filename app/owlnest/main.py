@@ -1386,10 +1386,20 @@ async def api_reti(request: Request):
         r["radio"] = sorted({v["device"] for v in reti.sezioni_template(t).values() if v["disabled"] != "1"})
     quadro = await _con_rete([{"nome": x["nome"], "id": x["id"], "sezioni": lette[x["nome"]][1], "config": config_ap[x["nome"]],
                                "assegnati": x["reti"], "bande": x["bande"]} for x in ap if x["config"]])
+    scelte = ctx["reg"].roaming()
+
+    def roaming(ssid: str, dal_template: bool = False) -> dict:
+        """La scelta per la rete e a che punto è. Senza una scelta vale quello che c'è già sugli AP."""
+        p = _senza_segreti(reti.piano_roaming(ssid, quadro, modelli))
+        return {"scelto": scelte.get(ssid, dal_template or bool(p and p["attivo"])), "piano": p}
+
     for r in nostre:
-        r["roaming"] = _senza_segreti(reti.piano_roaming(r["ssid"], quadro, modelli))
+        r["roaming"] = roaming(r["ssid"], r["roaming"])
+    for f, nome in zip(fisse, (GRUPPO_WIFI, TEMPLATE_OSPITI)):
+        cfg = next((t.get("config") for t in tutti if t.get("name") == nome), None) or {}
+        f["roaming"] = {"scelto": any((i.get("wireless") or {}).get("ieee80211r") for i in cfg.get("interfaces", [])), "piano": None}
     return {"reti": nostre, "ap": ap, "fisse": fisse, "note": ctx["reg"].note_vlan(),
-            "altre": [{"ssid": s, "ap": v, "roaming": _senza_segreti(reti.piano_roaming(s, quadro, modelli))} for s, v in sorted(altre.items())]}
+            "altre": [{"ssid": s, "ap": v, "roaming": roaming(s)} for s, v in sorted(altre.items())]}
 
 
 def _senza_segreti(piano: dict | None) -> dict | None:
@@ -1410,10 +1420,9 @@ async def _con_rete(ap: list[dict]) -> list[dict]:
 
 
 async def _roaming(ow, ssid: str, acceso: bool) -> list[str]:
-    """Accende o spegne 802.11r su una rete trasmessa da più AP. Restituisce gli AP interessati."""
+    """Applica agli AP la scelta di 802.11r per una rete. Accenderlo ha effetto solo se la trasmettono almeno due AP
+    con la stessa password, sicurezza e VLAN. Restituisce gli AP interessati."""
     registrati = [(n, d) for n, d in _ap_openwisp() if d.get("config")]
-    if len(registrati) < 2:
-        return []
     tutti, modelli = await ow._tutti("controller/template/"), await reti.elenco(ow)
     lette = await asyncio.gather(*(_wireless_o_niente(n) for n, _ in registrati))
     quadro = []
@@ -1421,17 +1430,24 @@ async def _roaming(ow, ssid: str, acceso: bool) -> list[str]:
         conf, assegnati = await reti.templates_di(ow, d["id"])
         quadro.append({"nome": n, "id": d["id"], "sezioni": sezioni, "config": conf, "assegnati": assegnati,
                        "bande": reti.stato_radio(sezioni, conf, tutti, assegnati)})
+    if not acceso:
+        return await reti.spegni_roaming(ow, ssid, quadro, modelli)
     piano = reti.piano_roaming(ssid, await _con_rete(quadro), modelli)
     if not piano or not piano["possibile"]:
         return []
-    if not (acceso and piano["attivo"]):
-        await reti.imposta_roaming(ow, piano, acceso)
+    if not piano["attivo"]:
+        await reti.accendi_roaming(ow, piano)
     return piano["ap"]
 
 
 async def _roaming_dopo(ow, ssid: str, dettagli: dict) -> None:
-    """Una rete appena accesa su un AP: se la trasmettono anche altri, 802.11r si accende da solo."""
+    """Una rete appena accesa su un AP: se per quella rete 802.11r è stato scelto, vale anche lì."""
     try:
+        scelto = ctx["reg"].roaming().get(ssid)
+        if scelto is None:   # rete rinominata o creata prima della scelta: vale il suo template
+            scelto = any(r["ssid"] == ssid and r["roaming"] for r in map(reti.leggi, await reti.elenco(ow)))
+        if not scelto:
+            return
         if nomi := await _roaming(ow, ssid, True):
             dettagli["802.11r"] = nomi
     except Exception as e:
@@ -1445,12 +1461,21 @@ async def api_reti_roaming(request: Request):
     dati = await request.json()
     ssid, acceso = str(dati.get("ssid", "")), bool(dati.get("acceso"))
     ow = _ow()
+    if not ssid:
+        raise HTTPException(400, "Rete non valida")
     dettagli = {"ssid": ssid}
 
     async def fn():
-        dettagli["ap"] = await _roaming(ow, ssid, acceso)
-        if not dettagli["ap"]:
-            raise ErroreAzione("Serve la stessa rete, con la stessa password, sicurezza e VLAN, accesa su almeno due access point")
+        contesto = (await ow.gruppo(GRUPPO_WIFI)).get("context") or {}
+        fissa = {contesto.get(K_ospiti_ssid): TEMPLATE_OSPITI, contesto.get(K_ssid): GRUPPO_WIFI}.get(ssid)
+        if fissa:   # rete di casa e ospiti: lo stesso template su tutti gli AP
+            t = await ow.template(fissa)
+            nuova = reti.con_roaming(t["config"], acceso, reti.dominio(fissa, None))
+            if nuova != t["config"]:
+                await ow.imposta_config_template(t["id"], nuova)
+        else:
+            ctx["reg"].imposta_roaming(ssid, acceso)   # prima: la scelta vale anche se un AP adesso non risponde
+            dettagli["ap"] = await _roaming(ow, ssid, acceso)
         stato["openwisp"] = await ow.dispositivi()
         return {}
 
