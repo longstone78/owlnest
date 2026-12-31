@@ -545,6 +545,8 @@
 "5 GHz": "5 GHz",
 "Canale e potenza · {}": "Channel and power · {}",
 "canale e potenza": "channel and power",
+"Se la stessa rete è accesa su più access point, owlnest sceglie da solo il canale meno disturbato quando è \"non gestito\". Un canale scelto da te non lo cambia.": "When the same network is on several access points, owlnest picks the least disturbed channel by itself where it is \"not managed\". It never changes a channel you chose.",
+"canale scelto da solo": "channel chosen automatically",
 "Profilo": "Profile",
 "Profili di accesso": "Access profiles",
 "Profilo non trovato": "Profile not found",

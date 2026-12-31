@@ -30,7 +30,7 @@ from .registro import Registro
 from .servizi import (PROTOCOLLI, VPN, Inoltri, Sistema, qr_svg, valida_descrizione, valida_nome_vpn,
                       valida_porta)
 from . import certificati as cert
-from . import config
+from . import canali, config
 from .mappa import costruisci as costruisci_mappa, ssid_vlan_da_uci
 from . import firmware as fw
 from . import permesso_vlan
@@ -198,6 +198,10 @@ async def lifespan(app: FastAPI):
         if not ctx.get("gruppo_wifi_id"):
             ctx["gruppo_wifi_id"] = (await ow.gruppo(GRUPPO_WIFI))["id"]
 
+    async def f_canali():
+        if await canali.giro(ctx["aps"], stato["ap"], dict(_ap_openwisp()), ow, ctx["reg"]):
+            stato["openwisp"] = await ow.dispositivi()
+
     async def f_adguard():
         await allinea_adguard()
 
@@ -224,6 +228,7 @@ async def lifespan(app: FastAPI):
     if ctx["adguard"]:
         compiti.append(asyncio.create_task(ciclo("adguard", 60, f_adguard, ritardo=35)))
     if ow:
+        compiti.append(asyncio.create_task(ciclo("canali", 120, f_canali, ritardo=90)))
         compiti.append(asyncio.create_task(ciclo("openwisp", 30, f_ow)))
         compiti.append(asyncio.create_task(ciclo("password-ap", 60, password_diverse, ritardo=60)))
     if e.get("MQTT_HOST"):

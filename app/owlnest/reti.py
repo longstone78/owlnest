@@ -239,6 +239,14 @@ async def imposta_radio(ow, device_id: str, voci: list[dict]) -> None:
         raise ErroreAzione("OpenWISP ha cambiato i template dell'access point: controllali subito")
 
 
+async def imposta_canali(ow, device_id: str, canali: dict[str, int]) -> None:
+    """Cambia solo il canale delle radio date: larghezza e potenza già scelte restano."""
+    voci = await radio_scelte(ow, device_id)
+    for radio, c in canali.items():
+        voci[radio] = {"config_name": "wifi-device", "config_value": radio, **voci.get(radio, {}), "channel": str(c)}
+    await imposta_radio(ow, device_id, list(voci.values()))
+
+
 def locali(sezioni: dict, config_ap: dict) -> dict[str, dict]:
     """SSID configurati sull'AP: {ssid: {"sezioni": [...], "accesa": bool}}. Vale la scelta già scritta in
     OpenWISP, anche se l'AP non l'ha ancora applicata."""
