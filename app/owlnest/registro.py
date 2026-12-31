@@ -38,6 +38,8 @@ class Registro:
               nome TEXT PRIMARY KEY, etichetta TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS vlan_note (
               tag INTEGER PRIMARY KEY, nota TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS wifi_roaming (
+              ssid TEXT PRIMARY KEY, acceso INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS fidati (
               impronta TEXT PRIMARY KEY, utente TEXT NOT NULL, scade REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS canali_automatici (
@@ -89,6 +91,14 @@ class Registro:
             self.db.execute("INSERT OR REPLACE INTO vlan_note (tag, nota) VALUES (?,?)", (tag, nota))
         else:
             self.db.execute("DELETE FROM vlan_note WHERE tag = ?", (tag,))
+        self.db.commit()
+
+    # --- 802.11r: la scelta per ogni rete Wi-Fi, valida anche per gli access point aggiunti dopo ---
+    def roaming(self) -> dict[str, bool]:
+        return {s: bool(a) for s, a in self.db.execute("SELECT ssid, acceso FROM wifi_roaming")}
+
+    def imposta_roaming(self, ssid: str, acceso: bool) -> None:
+        self.db.execute("INSERT OR REPLACE INTO wifi_roaming (ssid, acceso) VALUES (?,?)", (ssid, int(acceso)))
         self.db.commit()
 
     # --- browser ricordati: all'accesso non chiedono il codice 2FA ---

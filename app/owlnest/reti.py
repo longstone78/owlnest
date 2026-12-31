@@ -45,7 +45,7 @@ def costruisci(ssid: str, chiave: str, vlan: int | None, isola: bool) -> dict:
     radio = [{"name": f"{net}g{i}", "type": "wireless", "wireless": {
         "mode": "access_point", "ssid": ssid, "radio": f"radio{i}", "network": [net if vlan else "lan"], "isolate": bool(isola),
         "encryption": {"protocol": "wpa2_personal", "cipher": "ccmp", "key": chiave},
-        "ieee80211r": True, "ft_psk_generate_local": True, "ft_over_ds": False,
+        "ieee80211r": False, "ft_psk_generate_local": True, "ft_over_ds": False,
         "mobility_domain": dominio(ssid, vlan)}} for i in (0, 1)]
     if not vlan:
         return {"interfaces": radio}
@@ -71,7 +71,7 @@ def costruisci_multi(ssid: str, chiavi: dict[int, str], o: dict) -> dict:
         voci.append({"config_name": "wifi-iface", "config_value": sez, "device": f"radio{i}", "mode": "ap", "ssid": ssid,
                      # l'interfaccia di ogni VLAN si chiama <ifname>-<name>: in tutto al massimo 15 caratteri
                      "ifname": f"m{impronta[:4]}{i}", "encryption": "psk2+ccmp", "dynamic_vlan": "1",
-                     **opzioni_roaming(dominio(ssid, None), "wpa2", o.get("roaming", True)),
+                     **opzioni_roaming(dominio(ssid, None), "wpa2", o.get("roaming", False)),
                      "hidden": "1" if o["nascosta"] else "0", "isolate": "1" if o["isola"] else "0",
                      "disabled": "1" if f"radio{i}" in BANDE[o["banda"]] else "0"})
         for v, chiave in chiavi.items():
@@ -179,7 +179,7 @@ async def salva(ow, dati: dict, organizzazione: str, rid: str | None, senza_vlan
         raise ErroreAzione("Serve una password Wi‑Fi")
     chiave = valida_chiave(dati["chiave"]) if dati.get("chiave") else chiave_di(vecchio)
     opzioni = valida_opzioni(dati, leggi_opzioni(vecchio["config"] if vecchio else {}))
-    opzioni["roaming"] = leggi(vecchio)["roaming"] if vecchio else True  # si cambia con imposta_roaming
+    opzioni["roaming"] = leggi(vecchio)["roaming"] if vecchio else False  # spento finché non lo si sceglie; si cambia con imposta_roaming
     for t in esistenti:
         r = leggi(t)
         if t["id"] != rid and ((vlan and r["vlan"] == vlan) or r["ssid"] == ssid):
@@ -200,7 +200,7 @@ async def _salva_multi(ow, dati: dict, organizzazione: str, vecchio: dict | None
     if any(t is not vecchio and leggi(t)["ssid"] == ssid for t in esistenti):
         raise ErroreAzione(f"C'è già una rete con questo nome: {ssid}")
     chiavi = chiavi_di(vecchio) if vecchio else {valida_vlan(v): valida_chiave(k) for v, k in dati["chiavi"].items()}
-    prima = leggi(vecchio) if vecchio else {"nascosta": False, "sicurezza": "wpa2", "banda": "", "isola": False, "roaming": True}
+    prima = leggi(vecchio) if vecchio else {"nascosta": False, "sicurezza": "wpa2", "banda": "", "isola": False, "roaming": False}
     opzioni = {**valida_opzioni(dati, prima), "isola": bool(dati.get("isola", prima["isola"])), "roaming": prima["roaming"]}
     corpo = {"name": f"{PREFISSO}{ssid}", "organization": organizzazione, "type": "generic",
              "backend": "netjsonconfig.OpenWrt", "default": False, "required": False,
@@ -464,21 +464,55 @@ def piano_roaming(ssid: str, ap: list[dict], modelli: list[dict]) -> dict | None
     return piano
 
 
-async def imposta_roaming(ow, piano: dict, acceso: bool) -> None:
-    """Accende 802.11r dove manca, o lo spegne su tutti gli AP della rete."""
+async def accendi_roaming(ow, piano: dict) -> None:
+    """Accende 802.11r dove manca, secondo il piano."""
     t = piano["template"]
-    if t and leggi(t)["roaming"] != acceso:
-        cfg = copy.deepcopy(t["config"])
-        for i in cfg.get("interfaces", []):
-            if i.get("type") == "wireless":
-                roaming_veloce(i["wireless"], acceso)
-        for x in cfg.get("wireless", []):
-            if x.get("config_name") == "wifi-iface":
-                x.update(opzioni_roaming(dominio(x["ssid"], None), "wpa2", acceso))
-        await ow.imposta_config_template(t["id"], cfg)
-    scritture = piano["scritture"] if acceso else {i: {n: opzioni_roaming("", "", False) for n in s} for i, s in piano["sezioni"].items()}
-    for i, opzioni in scritture.items():
+    if t and not leggi(t)["roaming"]:
+        await ow.imposta_config_template(t["id"], con_roaming(t["config"], True))
+    for i, opzioni in piano["scritture"].items():
         await scrivi_ap(ow, i, {}, opzioni=opzioni)
+
+
+def con_roaming(cfg: dict, acceso: bool, dom: str = "") -> dict:
+    """Copia della configurazione di un template con 802.11r acceso o spento. dom serve solo se il template non ne ha uno."""
+    cfg = copy.deepcopy(cfg)
+    for i in cfg.get("interfaces", []):
+        if i.get("type") == "wireless":
+            w = i["wireless"]
+            if acceso and "mobility_domain" not in w:
+                w.update(mobility_domain=dom or dominio(w["ssid"], None), ft_over_ds=False)
+            roaming_veloce(w, acceso)
+    for x in cfg.get("wireless", []):
+        if x.get("config_name") == "wifi-iface":
+            x.update(opzioni_roaming(dominio(x["ssid"], None), "wpa2", acceso))
+    return cfg
+
+
+async def spegni_roaming(ow, ssid: str, ap: list[dict], modelli: list[dict]) -> list[str]:
+    """Spegne 802.11r su tutte le copie di una rete, anche se la trasmette un AP solo, se è spenta o se le copie sono
+    diverse tra loro. Restituisce gli AP cambiati."""
+    toccati, senza_nome, muti = [], [], []
+    t = next((t for t in modelli if leggi(t)["ssid"] == ssid), None)
+    if t and leggi(t)["roaming"]:
+        await ow.imposta_config_template(t["id"], con_roaming(t["config"], False))
+        toccati += [a["nome"] for a in ap if t["id"] in a["assegnati"]]
+    for a in ap:
+        scelte = {x.get("config_value"): x for x in ((a["config"] or {}).get("config") or {}).get("wireless", [])
+                  if x.get("config_name") == "wifi-iface"}
+        accese = [n for n, x in a["sezioni"].items() if x.get("ssid") == ssid and x.get("mode", "ap") == "ap"
+                  and not n.startswith(f"wifi_{config.ident()}") and str({**x, **scelte.get(n, {})}.get("ieee80211r")) == "1"]
+        if not a["sezioni"] and any(str(x.get("ieee80211r")) == "1" for x in scelte.values()):
+            muti.append(a["nome"])   # non si sa di quale rete siano: meglio dirlo che lasciarlo acceso in silenzio
+        if any(n.startswith("cfg") for n in accese):
+            senza_nome.append(a["nome"])
+        if mie := {n: opzioni_roaming("", "", False) for n in accese if not n.startswith("cfg")}:
+            await scrivi_ap(ow, a["id"], {}, opzioni=mie)
+            toccati.append(a["nome"])
+    if senza_nome:
+        raise ErroreAzione(f"802.11r resta acceso su {', '.join(senza_nome)}: lì la rete non ha un nome di sezione, va spento sull'access point")
+    if muti:
+        raise ErroreAzione(f"Non si legge il Wi‑Fi di {', '.join(muti)}: 802.11r può essere ancora acceso, riprova quando risponde")
+    return list(dict.fromkeys(toccati))
 
 
 async def elimina(ow, template_id: str, device_ids: list[str]) -> None:

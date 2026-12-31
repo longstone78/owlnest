@@ -59,12 +59,15 @@ The ACL `app/owlnest/owlnest.acl.json` lists every ubus call. The only command i
 
 ## Fast roaming (802.11r)
 
-When the same network is on for two or more access points, owlnest turns on 802.11r by itself, so a device moves from one to the
-other without repeating the whole login. It works with WPA2, WPA2+WPA3, WPA3 and with one password per VLAN, and also when one of the
-access points has the network in its own configuration instead of the owlnest template: owlnest then adds the 802.11r options to that
-section through OpenWISP and leaves the rest alone. Password, security and VLAN must be the same, otherwise that access point is left out.
-For networks that were already on, and to turn it off (some old devices do not join 802.11r networks), use the button in the
-network table. With WPA3 the access points must reach each other on the network the Wi-Fi is bridged to.
+802.11r lets a device move from one access point to the other without repeating the whole login. It is a choice for each network, in
+the "802.11r" column of the network table, and it is off until you turn it on: some old devices do not join a network that uses it.
+owlnest remembers the choice, so it also applies to access points you add later. It takes effect when at least two access points
+broadcast the network.
+
+It works with WPA2, WPA2+WPA3, WPA3 and with one password per VLAN, and also when one of the access points has the network in its own
+configuration instead of the owlnest template: owlnest then adds the 802.11r options to that section through OpenWISP and leaves the
+rest alone. Password, security and VLAN must be the same, otherwise that access point is left out. With WPA3 the access points must
+reach each other on the network the Wi-Fi is bridged to.
 
 ## HTTPS
 

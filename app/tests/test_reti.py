@@ -6,11 +6,14 @@ from owlnest import reti
 from owlnest.azioni import ErroreAzione
 
 
+SPENTO = {"scelto": False, "piano": None}
+
+
 def test_nomi_entro_15_e_lettura():
     c = reti.costruisci("Ospiti", "password123", 4094, True)
     nomi = [i["name"] for i in c["interfaces"]]
     assert all(len("br-" + nomi[0]) <= 15 and len(n) <= 15 for n in nomi) and len(set(nomi)) == 3
-    assert reti.leggi({"id": "x", "config": c}) == {"id": "x", "ssid": "Ospiti", "vlan": 4094, "isola": True, "roaming": True,
+    assert reti.leggi({"id": "x", "config": c}) == {"id": "x", "ssid": "Ospiti", "vlan": 4094, "isola": True, "roaming": False,
                                                   "nascosta": False, "sicurezza": "wpa2", "banda": ""}
 
 
@@ -77,7 +80,7 @@ def test_api_reti_e_assegnazione(monkeypatch):
 
     monkeypatch.setattr(main, "utente", lambda r: "u")
     monkeypatch.setitem(main.ctx, "ow", OW())
-    monkeypatch.setitem(main.ctx, "reg", type("R", (), {"note_vlan": lambda self: {}})())
+    monkeypatch.setitem(main.ctx, "reg", type("R", (), {"note_vlan": lambda self: {}, "roaming": lambda self: {}})())
     monkeypatch.setitem(main.stato, "ap", {"ap1": {"radio": [{"ssid": "solo-locale"}, {"ssid": "solo-locale"}]}})
     monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
     monkeypatch.setattr(reti, "elenco", elenco)
@@ -88,9 +91,10 @@ def test_api_reti_e_assegnazione(monkeypatch):
             return {"values": {"radio0": {".type": "wifi-device", "band": "2g"}, "a": {"ssid": "solo-locale", "device": "radio0"}}}
     monkeypatch.setitem(main.ctx, "aps", {"ap1": AP()})
     r = asyncio.run(main.api_reti(None))
-    assert r["ap"][0]["reti"] == ["r"] and r["fisse"] == [{"ssid": "Casa", "tipo": "casa", "ap": ["ap1"]},
-                                                     {"ssid": None, "tipo": "ospiti", "ap": [], "attiva": False}]
-    assert r["altre"] == [{"ssid": "solo-locale", "ap": {"ap1": True}, "roaming": None}]
+    assert r["ap"][0]["reti"] == ["r"] and r["fisse"] == [{"ssid": "Casa", "tipo": "casa", "ap": ["ap1"], "roaming": SPENTO},
+                                                     {"ssid": None, "tipo": "ospiti", "ap": [], "attiva": False, "roaming": SPENTO}]
+    assert r["altre"] == [{"ssid": "solo-locale", "ap": {"ap1": True}, "roaming": SPENTO}]
+    assert r["reti"][0]["roaming"] == SPENTO
     assert "password123" not in str(r)
 
 
@@ -230,7 +234,7 @@ def test_importa_una_rete_con_una_password_per_vlan():
     ow.c = ow
     asyncio.run(reti.salva(ow, d, "o", None, senza_vlan=True))
     t = {"id": "t", **mandati[0]}
-    assert reti.leggi(t) == {"id": "t", "ssid": "Sedi", "vlan": None, "vlans": [10, 20, 30], "isola": False, "roaming": True,
+    assert reti.leggi(t) == {"id": "t", "ssid": "Sedi", "vlan": None, "vlans": [10, 20, 30], "isola": False, "roaming": False,
                              "nascosta": False, "sicurezza": "wpa2", "banda": "2g"}
     assert reti.chiavi_di(t) == d["chiavi"]
     r = reti.accessi([{"nome": "ap", "sezioni": {}, "assegnati": ["t"], "bande": {"Sedi": {"radio0": {"acceso": True}}}}], [t], set())
@@ -345,6 +349,7 @@ def test_endpoint_importa_e_assegna_chiamano_davvero_l_ap(monkeypatch):
     monkeypatch.setattr(reti, "assegna", assegna)
     monkeypatch.setattr(reti, "templates_di", templates_di)
     monkeypatch.setitem(main.ctx, "ow", OW())
+    monkeypatch.setitem(main.ctx, "reg", type("R", (), {"roaming": lambda self: {}})())
     monkeypatch.setitem(main.ctx, "aps", {"vecchio": AP("password-vecchia", "1"), "ap1": AP("password123"), "ap2": AP("password123")})
     monkeypatch.setitem(main.stato, "ap", {"ap1": {"radio": [{"ssid": "Locale"}]}, "ap2": {}})
     monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap2", "id": "d2", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
@@ -475,6 +480,7 @@ def test_banda_assegna_in_un_colpo_solo_e_l_ultima_spenta_toglie_il_template(mon
         monkeypatch.setattr(reti, cosa, con)
     monkeypatch.setitem(main.ctx, "ow", OW())
     monkeypatch.setitem(main.stato, "ap", {"ap1": {}})
+    monkeypatch.setitem(main.ctx, "reg", type("R", (), {"roaming": lambda self: {}})())
     monkeypatch.setitem(main.ctx, "aps", {"ap1": AP()})
     monkeypatch.setitem(main.stato, "openwisp", [{"nome": "ap1", "id": "d", "mac": "", "ip": "", "config": "applied", "gruppo": "g"}])
     asyncio.run(main.api_reti_banda(Richiesta("radio0", True)))
@@ -528,7 +534,7 @@ def test_roaming_tra_il_template_e_una_rete_fatta_a_mano():
     p = reti.piano_roaming("Casa2", ap, [t])
     assert p["possibile"] and not p["attivo"] and p["ap"] == ["sala", "lab"] and p["esclusi"] == []
     ow = _Scritti(voci)
-    asyncio.run(reti.imposta_roaming(ow, p, True))
+    asyncio.run(reti.accendi_roaming(ow, p))
     w = ow.modelli["t"]["interfaces"][0]["wireless"]
     assert w["ieee80211r"] is True and w["ft_psk_generate_local"] is False
     scritta = ow.ap["id-lab"]["wireless"][0]
@@ -539,7 +545,7 @@ def test_roaming_tra_il_template_e_una_rete_fatta_a_mano():
     ap[1]["config"]["config"] = ow.ap["id-lab"]
     fatto = reti.piano_roaming("Casa2", ap, [{"id": "t", "config": ow.modelli["t"]}])
     assert fatto["attivo"] and not fatto["scritture"]
-    asyncio.run(reti.imposta_roaming(ow, fatto, False))
+    assert asyncio.run(reti.spegni_roaming(ow, "Casa2", ap, [{"id": "t", "config": ow.modelli["t"]}])) == ["sala", "lab"]
     assert ow.modelli["t"]["interfaces"][0]["wireless"]["ieee80211r"] is False
     assert ow.ap["id-lab"]["wireless"][0]["ieee80211r"] == "0" and ow.ap["id-lab"]["wireless"][0]["disabled"] == "0"
 
@@ -559,19 +565,51 @@ def test_roaming_con_una_password_per_vlan():
     w, n = _ap_con_password_per_vlan()
     chiavi = {v: f"password-{v}" for v in (10, 20, 30)}
     o = {"nascosta": False, "sicurezza": "wpa2", "banda": "", "isola": False}
-    t = {"id": "t", "config": reti.costruisci_multi("Sedi", chiavi, o)}
+    assert not reti.leggi({"id": "t", "config": reti.costruisci_multi("Sedi", chiavi, o)})["roaming"]   # di partenza e' spento
+    t = {"id": "t", "config": reti.costruisci_multi("Sedi", chiavi, {**o, "roaming": True})}
     voce = next(x for x in t["config"]["wireless"] if x["config_name"] == "wifi-iface")
     assert voce["ieee80211r"] == voce["ft_psk_generate_local"] == "1"
     p = reti.piano_roaming("Sedi", [_ap("a", "Sedi", assegnati=["t"]), _ap("b", "Sedi", w, rete=n)], [t])
     assert p["possibile"] and p["scritture"]["id-b"] == {"multi": reti.opzioni_roaming(voce["mobility_domain"], "wpa2")}
     # spento resta spento anche modificando la rete
     ow = _Scritti()
-    asyncio.run(reti.imposta_roaming(ow, p, False))
+    asyncio.run(reti.spegni_roaming(ow, "Sedi", [_ap("a", "Sedi", assegnati=["t"])], [t]))
     spenta = {"id": "t", "config": ow.modelli["t"]}
     assert reti.leggi(spenta)["roaming"] is False and reti.chiavi_di(spenta) == chiavi
 
 
-def test_accendere_su_un_secondo_ap_accende_802_11r(monkeypatch):
+def test_spegnere_802_11r_vale_anche_con_un_ap_solo_o_copie_diverse():
+    acceso = {"ieee80211r": "1"}
+    ap = [_ap("lab", "Casa2", _a_mano(**acceso)), _ap("x", "Casa2", _a_mano(key="diversa-123", **acceso)),
+          _ap("y", "Casa2", _a_mano()), _ap("z", "Altra", {"r": {"ssid": "Altra", "ieee80211r": "1"}})]
+    ow = _Scritti()
+    assert asyncio.run(reti.spegni_roaming(ow, "Casa2", ap[:1], [])) == ["lab"]
+    assert asyncio.run(reti.spegni_roaming(ow, "Casa2", ap, [])) == ["lab", "x"] and set(ow.ap) == {"id-lab", "id-x"}
+    for resto in (_ap("c", "Casa2", {"cfg1": {"ssid": "Casa2", **acceso}}),
+                  _ap("muto", "Casa2", config_ap={"wireless": [{"config_name": "wifi-iface", "config_value": "r0", **acceso}]})):
+        with pytest.raises(ErroreAzione, match="802.11r"):
+            asyncio.run(reti.spegni_roaming(ow, "Casa2", [resto], []))
+
+
+def test_802_11r_della_rete_di_casa_e_degli_ospiti():
+    cfg = {"interfaces": [{"type": "wireless", "wireless": {"ssid": "{{ x }}", "encryption": {"protocol": "wpa2_personal"}}}]}
+    acceso = reti.con_roaming(cfg, True, "ab12")
+    w = acceso["interfaces"][0]["wireless"]
+    assert (w["ieee80211r"], w["mobility_domain"], w["ft_over_ds"], w["ft_psk_generate_local"]) == (True, "ab12", False, True)
+    assert "ieee80211r" not in cfg["interfaces"][0]["wireless"]
+    assert reti.con_roaming(acceso, False)["interfaces"][0]["wireless"]["ieee80211r"] is False
+
+
+def test_la_scelta_di_802_11r_resta_salvata(tmp_path):
+    from owlnest.registro import Registro
+    r = Registro(tmp_path / "a.db")
+    assert r.roaming() == {}
+    r.imposta_roaming("Casa2", True); r.imposta_roaming("Lab", True); r.imposta_roaming("Lab", False)
+    assert Registro(tmp_path / "a.db").roaming() == {"Casa2": True, "Lab": False}
+
+
+@pytest.mark.parametrize("scelto", [True, False, None])
+def test_un_secondo_ap_segue_la_scelta_di_802_11r(monkeypatch, scelto):
     from owlnest import main
     ow = _Scritti()
 
@@ -594,8 +632,12 @@ def test_accendere_su_un_secondo_ap_accende_802_11r(monkeypatch):
         scritti.append((i, opzioni))
 
     monkeypatch.setattr(reti, "scrivi_ap", scrivi_ap)
+    monkeypatch.setitem(main.ctx, "reg", type("R", (), {"roaming": lambda self: {} if scelto is None else {"Casa2": scelto}})())
     dettagli = {}
     asyncio.run(main._roaming_dopo(ow, "Casa2", dettagli))
+    if not scelto:
+        assert dettagli == {} and not scritti and not ow.modelli
+        return
     assert dettagli == {"802.11r": ["sala", "lab"]} and reti.leggi({"id": "t", "config": ow.modelli["t"]})["roaming"]
     assert [i for i, _ in scritti] == ["lab"]
 
