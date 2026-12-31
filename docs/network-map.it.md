@@ -24,13 +24,14 @@ systemctl status owlnest-sonda.path owlnest-scoperta.path   # entrambi "active (
   `/opt/owlnest`. Se sposti la cartella, rilancialo.
 - Lo script installa `nmap` e `traceroute` con `apt-get`, se mancano. Su una distribuzione senza `apt` installali prima.
   Servono anche `python3`, `ping`, `ip` e, per gli accessi SSH, il client `ssh`.
-- Non gira niente finché non premi un pulsante: owlnest scrive una richiesta in `data/`, systemd vede il file e avvia
+- Le ricerche partono solo quando premi un pulsante: owlnest scrive una richiesta in `data/`, systemd vede il file e avvia
   la sonda, la sonda scrive il risultato in `data/`.
 
 | Servizio | Esegue | Usato da |
 |---|---|---|
 | `owlnest-sonda` | `tools/sonda_porte.py` | *Ricostruisci la mappa*, *Cerca le porte*, *Riconosci i dispositivi* |
 | `owlnest-scoperta` | `tools/scoperta.py` | *Scopri la rete*, *Analizza*, *Salva e prova*, VLAN delle porte |
+| `owlnest-annunci` | `tools/ascolta_annunci.py` | nomi dei dispositivi; è sempre attivo, ascolta e ogni 5 minuti chiede i nomi via mDNS |
 
 Installa la sonda **prima** di usare questi pulsanti. Senza, la richiesta resta in `data/` e la pagina continua ad
 aspettare; una richiesta di scoperta contiene anche gli accessi che owlnest conosce, e solo la sonda la cancella.
@@ -40,10 +41,29 @@ Se qualcosa non parte: `journalctl -u owlnest-sonda -u owlnest-scoperta`.
 Per togliere la sonda:
 
 ```bash
-sudo systemctl disable --now owlnest-sonda.path owlnest-scoperta.path
-sudo rm /etc/systemd/system/owlnest-sonda.* /etc/systemd/system/owlnest-scoperta.*
+sudo systemctl disable --now owlnest-sonda.path owlnest-scoperta.path owlnest-annunci.service
+sudo rm /etc/systemd/system/owlnest-sonda.* /etc/systemd/system/owlnest-scoperta.* /etc/systemd/system/owlnest-annunci.service
 sudo systemctl daemon-reload
 ```
+
+### Nomi annunciati dai dispositivi
+
+Un dispositivo senza nome in OPNsense prende il nome con cui si annuncia al posto del produttore o del MAC. Le fonti, in
+ordine: mDNS, richiesta DHCP, UPnP, NetBIOS e il nome nel certificato della pagina HTTPS. La scheda dice quale ha usato. Se lo rinomini, il nome annunciato resta in piccolo sotto il titolo della sua scheda.
+
+Gli annunci non passano da una VLAN all'altra. Per sentire anche le altre VLAN, fai girare lo stesso script su una
+macchina che ne riceve il traffico, per esempio un nodo Proxmox, sulla scheda di rete che porta le VLAN. Copia lì la
+cartella `tools/` e lancia come root, in un servizio systemd:
+
+```bash
+python3 tools/ascolta_annunci.py --interfaccia nic0 --file /var/lib/owlnest-annunci.json \
+  --invia root@192.0.2.10:/opt/owlnest/data/annunci-nodo1.json --vlan
+```
+
+Con `--vlan` chiede i nomi anche nelle VLAN mappate, cioè quelle con un indirizzo su OPNsense, senza prendere un
+indirizzo lì. *Scopri la rete* scansiona le stesse VLAN passando dal router, se il firewall lo permette.
+
+owlnest legge tutti i file `data/annunci*.json`. Serve una chiave SSH verso la macchina di owlnest.
 
 ## 2. Leggere la mappa
 
@@ -83,6 +103,22 @@ Devono rispondere almeno quattro dispositivi, altrimenti owlnest non capisce su 
 
 *Riconosci i dispositivi* li scansiona con nmap e aggiunge alla scheda sistema, ruolo, servizi aperti e link alle
 interfacce web. I telefoni spesso non hanno porte aperte, quindi per loro non trova niente.
+
+### Quando parte la ricerca
+
+Dopo la prima ricerca owlnest la ripete da solo: entro pochi minuti quando un cavo si sposta (una porta di un access point
+si accende o si spegne, o un apparato di rete compare dietro un'altra scheda di un nodo Proxmox) e comunque ogni 6 ore.
+Dura circa 3 minuti e manda a ogni dispositivo pochi MB di traffico di prova.
+
+### Macchine virtuali e cavi da un nodo Proxmox (consigliato)
+
+`tools/nodo.py` gira come servizio su un nodo Proxmox, legge soltanto e tiene aggiornato owlnest da solo: quale nodo ospita
+quale macchina e quale MAC sta dietro ogni scheda fisica (il ponte di un nodo è uno switch). Così i cavi di quel nodo non
+si dichiarano a mano. Servono `nodo.py`, `inventario.py`, `ascolta_annunci.py`, `cerca_nomi.py` e `scoperta.py` nella stessa cartella.
+
+```bash
+nodo.py --file /var/lib/owlnest-nodo.json --invia root@192.0.2.10:/opt/owlnest/data/nodo-NOME.json
+```
 
 ### Macchine virtuali e cavi (facoltativo)
 

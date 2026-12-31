@@ -24,13 +24,14 @@ systemctl status owlnest-sonda.path owlnest-scoperta.path   # both "active (wait
   `/opt/owlnest`. If you move the folder, run it again.
 - The script installs `nmap` and `traceroute` with `apt-get` if they are missing. On a distribution without `apt`,
   install them first. It also needs `python3`, `ping`, `ip` and, for SSH logins, the `ssh` client.
-- Nothing runs in the background until you press a button: owlnest writes a request in `data/`, systemd sees the file
+- Searches start only when you press a button: owlnest writes a request in `data/`, systemd sees the file
   and starts the probe, the probe writes the result back in `data/`.
 
 | Service | Runs | Used by |
 |---|---|---|
 | `owlnest-sonda` | `tools/sonda_porte.py` | *Rebuild the map*, *Find switch ports*, *Identify devices* |
 | `owlnest-scoperta` | `tools/scoperta.py` | *Discover the network*, *Analyse*, *Save and test*, port VLANs |
+| `owlnest-annunci` | `tools/ascolta_annunci.py` | device names; always running, it listens and asks for names over mDNS every 5 minutes |
 
 Install the probe **before** using these buttons. Without it the request stays in `data/` and the page keeps waiting;
 a discovery request also contains the logins owlnest knows, and only the probe deletes it.
@@ -40,10 +41,29 @@ If something does not start: `journalctl -u owlnest-sonda -u owlnest-scoperta`.
 To remove the probe:
 
 ```bash
-sudo systemctl disable --now owlnest-sonda.path owlnest-scoperta.path
-sudo rm /etc/systemd/system/owlnest-sonda.* /etc/systemd/system/owlnest-scoperta.*
+sudo systemctl disable --now owlnest-sonda.path owlnest-scoperta.path owlnest-annunci.service
+sudo rm /etc/systemd/system/owlnest-sonda.* /etc/systemd/system/owlnest-scoperta.* /etc/systemd/system/owlnest-annunci.service
 sudo systemctl daemon-reload
 ```
+
+### Names announced by devices
+
+A device without a name in OPNsense takes the name it announces instead of its vendor or MAC. The sources, in order:
+mDNS, DHCP request, UPnP, NetBIOS and the name in the certificate of its HTTPS page. The card says which one was used. If you rename it, the announced name stays in small print under the title of its card.
+
+Announcements do not cross VLANs. To hear the other VLANs too, run the same script on a machine that receives their
+traffic, for example a Proxmox node, on the network card that carries the VLANs. Copy the `tools/` folder there and run
+as root, in a systemd service:
+
+```bash
+python3 tools/ascolta_annunci.py --interfaccia nic0 --file /var/lib/owlnest-annunci.json \
+  --invia root@192.0.2.10:/opt/owlnest/data/annunci-node1.json --vlan
+```
+
+With `--vlan` it also asks for names in the mapped VLANs, those with an address on OPNsense, without taking an address
+there. *Discover the network* scans the same VLANs through the router, if the firewall allows it.
+
+owlnest reads every `data/annunci*.json` file. It needs an SSH key for the owlnest machine.
 
 ## 2. Read the map
 
@@ -82,7 +102,23 @@ At least four devices must answer, otherwise owlnest cannot tell which port the 
 Scans the online devices with nmap and adds system, role, open services and links to web interfaces to their cards.
 Phones often have no open port, so nothing is found for them.
 
-### Virtual machines and cables (optional)
+### When the search runs
+
+After the first search, owlnest repeats it on its own: within a few minutes when a cable moves (a port of an access point
+goes up or down, or a network device appears behind another NIC of a Proxmox node) and every 6 hours in any case. It takes
+about 3 minutes and sends a few MB of test traffic to each device.
+
+### Virtual machines and cables from a Proxmox node (recommended)
+
+`tools/nodo.py` runs as a service on a Proxmox node, only reads, and keeps owlnest up to date on its own: which node hosts
+which guest, and which MAC address sits behind each physical NIC (the bridge of a node is a switch). With it no cable of
+that node has to be declared by hand. It needs `nodo.py`, `inventario.py`, `ascolta_annunci.py`, `cerca_nomi.py` and `scoperta.py` in the same folder.
+
+```bash
+nodo.py --file /var/lib/owlnest-nodo.json --invia root@192.0.2.10:/opt/owlnest/data/nodo-NAME.json
+```
+
+### Virtual machines and cables by hand (optional)
 
 `tools/inventario.py` runs as root on a Proxmox node, reads the whole cluster with `pvesh` and prints which host runs
 which guest. Cables that no software can read are declared by hand with `--cavo host.nic=switch:port`, using the switch

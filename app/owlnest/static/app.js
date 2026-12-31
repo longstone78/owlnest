@@ -170,7 +170,7 @@ function disegnaRete() {
     if (filtro === "offline" && x.online) return false;
     if (filtro === "wifi" && x.connessione !== "wifi") return false;
     if (filtro === "lan" && x.connessione !== "lan") return false;
-    return !q || [x.nome, x.nome_rete, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
+    return !q || [x.nome, x.nome_rete, x.nome_annunciato, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
   });
   const noti = new Set(dati.dispositivi.flatMap((x) => [x.mac, x.ip]).filter(Boolean));   // apparati e host che la mappa conosce e l'elenco di OPNsense no
   const candidati = (mappaLista?.nodi || []).filter((n) => n.tipo !== "internet" && (n.ip || ["switch", "ap", "router"].includes(n.tipo)) && !noti.has(n.mac) && !noti.has(n.ip));
@@ -213,7 +213,9 @@ let porte = null;
 const nomePorta = (p) => `${p[0]} porta ${p[1]}`;
 
 async function caricaPorte() {
+  const prima = porte;
   try { porte = await api("/api/porte"); } catch { return; }
+  if (prima && prima.porte?.quando !== porte.porte?.quando && !$("#p-mappa").hidden) disegnaMappa();   // ricerca finita: la mappa a schermo e' quella vecchia
   const st = porte.stato;
   for (const el of document.querySelectorAll("#porte-stato, #mappa-stato")) aggiornaStatoPorte(el, st);
   for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia, #riconosci-avvia, #mappa-riconosci")) b.disabled = !!(st?.in_corso || porte.richiesta);
@@ -326,7 +328,10 @@ async function caricaAccesso(ip) {
   } catch (e) { $("#acc-stato").textContent = e.message; }
 }
 
-const attrNodo = (n) => `data-tipo="${esc(n.tipo === "lan" || n.tipo === "wifi" ? n.icona || "" : n.tipo)}" data-chiave="${esc(n.chiave || n.mac || n.ip || n.id)}" data-ip="${esc(n.ip || "")}" data-nome="${esc(n.nome)}" class="chip"`;
+const attrNodo = (n) => `data-tipo="${esc(n.tipo === "lan" || n.tipo === "wifi" ? n.icona || "" : n.tipo)}" data-chiave="${esc(n.chiave || n.mac || n.ip || n.id)}" data-ip="${esc(n.ip || "")}" data-nome="${esc(n.nome)}" data-annuncio="${esc(n.nome_annunciato || "")}" class="chip"`;
+// Il nome con cui il dispositivo si annuncia, in piccolo sotto quello mostrato: serve solo se sono diversi.
+const subAnnuncio = (annuncio, nome) => annuncio && annuncio.toLowerCase() !== (nome || "").toLowerCase()
+  ? `<small class="sub">${esc(t("Si annuncia come"))} ${esc(annuncio)}</small>` : "";
 const btnNome = (chiave, nome) => `<button class="link" data-nome-vista="${esc(chiave)}" data-nome="${esc(nome)}">${esc(t("modifica"))}</button>`;
 
 document.addEventListener("click", async (ev) => {   // nome solo per la vista: non si scrive su nessun apparato
@@ -342,8 +347,8 @@ document.addEventListener("click", async (ev) => {   // nome solo per la vista: 
   } catch (e) { alert(e.message); }
 });
 
-function dettaglioIp(ip, nome, chiave, tipo) {   // nodo della mappa o riga della lista senza scheda dispositivo (switch, AP, host): nome, accesso e VLAN
-  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}${btnNome(chiave || ip, nome)}</h2>` + (ip
+function dettaglioIp(ip, nome, chiave, tipo, annuncio) {   // nodo della mappa o riga della lista senza scheda dispositivo (switch, AP, host): nome, accesso e VLAN
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}${btnNome(chiave || ip, nome)}${subAnnuncio(annuncio, nome)}</h2>` + (ip
     ? `<div class="card"><dl><dt>Indirizzo IP</dt><dd class="mono">${esc(ip)}</dd></dl></div><div class="azioni">${cartaVlan()}${formAccesso(ip, tipo)}</div>`
     : `<div class="card"><p class="muted">${esc(t("Nodo senza indirizzo IP: si può solo rinominare."))}</p></div>`);
   $("#dettaglio").hidden = false;
@@ -377,12 +382,13 @@ function dettaglio(mac) {
   const x = dati.dispositivi.find((d) => d.mac === mac);
   if (!x) return;
   const w = x.wifi;
-  $("#dettaglio-corpo").innerHTML = `<h2>${esc(x.nome)}${btnNome(x.mac, x.nome)}</h2>
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(x.nome)}${btnNome(x.mac, x.nome)}${subAnnuncio(x.nome_annunciato, x.nome)}</h2>
     <div class="card"><dl>
       <dt>Stato</dt><dd>${x.online ? "attivo adesso" : `non attivo · ${quando(x.ultimo_contatto)}`}</dd>
       <dt>Indirizzo IP</dt><dd class="mono">${esc(x.ip || "—")}${x.ip_fisso ? " (fisso)" : ""}</dd>
       ${x.ipv6?.length ? `<dt>IPv6</dt><dd class="mono">${x.ipv6.map(esc).join("<br>")}</dd>` : ""}
       <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
+      ${x.nome_fonte ? `<dt>Nome rilevato da</dt><dd>${esc(t(x.nome_fonte))}</dd>` : ""}
       <dt>Produttore</dt><dd>${esc(x.produttore || (x.mac_privato ? t("MAC privato") : "—"))}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
       ${porteDi(x.mac) ? `<dt>Porta switch</dt><dd>${esc(porteDi(x.mac))}</dd>` : ""}
@@ -404,7 +410,7 @@ function dettaglio(mac) {
     <div class="azioni">
       <div class="card"><h4>Nome e indirizzo IP</h4>
         <form id="f-nome">
-          <label>Nome<input name="nome" required maxlength="63" value="${esc(x.nome === x.mac || x.nome === x.produttore ? "" : x.nome)}" placeholder="es. TV della sala"></label>
+          <label>Nome<input name="nome" required maxlength="63" value="${esc([x.mac, x.ip, x.produttore].includes(x.nome) ? "" : x.nome)}" placeholder="es. TV della sala"></label>
           <label>Nome nella rete (DNS)<input name="nome_dns" class="mono" maxlength="63" value="${esc(x.fonti.includes("dnsmasq-host") ? x.nome_rete : "")}" placeholder="ricavato dal nome"></label>
           <label class="riga"><input type="checkbox" name="ip_fisso" ${x.ip_fisso ? "checked" : ""}> Assegna sempre lo stesso IP</label>
           <label>IP fisso<input name="ip" class="mono" value="${esc(x.ip || "")}"></label>
@@ -468,12 +474,17 @@ function dettaglio(mac) {
   };
 }
 
+function oggettoRegistro(o) {   // un MAC si legge col nome del dispositivo, se e' nell'elenco
+  const x = dati?.dispositivi.find((d) => d.mac === o);
+  return x ? `${esc(x.nome)}<span class="sub mono">${esc(o)}</span>` : `<span class="mono">${esc(o)}</span>`;
+}
+
 async function disegnaRegistro() {
   try {
     const r = await api("/api/registro");
     $("#registro").innerHTML = r.azioni.map((a) => `<tr>
       <td>${new Date(a.ts * 1000).toLocaleString(window.LOCALE, { dateStyle: "short", timeStyle: "short" })}</td>
-      <td>${esc(a.azione)}</td><td class="mono">${esc(a.oggetto)}</td>
+      <td>${esc(a.azione)}</td><td>${oggettoRegistro(a.oggetto)}</td>
       <td class="hide-s">${esc(a.dettagli)}${a.revisione_prima ? `<span class="sub">revisione prima: ${esc(a.revisione_prima)}</span>` : ""}</td>
       <td class="${a.esito === "ok" ? "" : "err"}">${esc(a.esito)}${a.errore ? `<span class="sub">${esc(a.errore)}</span>` : ""}</td></tr>`).join("")
       || `<tr><td colspan="5" class="muted">Nessuna modifica.</td></tr>`;
@@ -726,7 +737,7 @@ for (const b of document.querySelectorAll("#riconosci-avvia, #mappa-riconosci"))
 document.addEventListener("click", (ev) => {
   const e = ev.target.closest("[data-mac]"), i = ev.target.closest("[data-chiave]");
   if (e && dati?.dispositivi.some((d) => d.mac === e.dataset.mac)) dettaglio(e.dataset.mac);
-  else if (i || e) { const d = (i || e).dataset; dettaglioIp(d.ip || "", d.nome || "", d.chiave, d.tipo); }
+  else if (i || e) { const d = (i || e).dataset; dettaglioIp(d.ip || "", d.nome || "", d.chiave, d.tipo, d.annuncio); }
 });
 
 // --- fase 2b: porte aperte, VPN, aggiornamenti e backup ----------------------

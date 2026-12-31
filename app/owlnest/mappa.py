@@ -10,6 +10,8 @@ import ipaddress
 import re
 from collections import Counter
 
+from .nomi import annunciato
+
 # (tipo, espressione su "nome produttore") in ordine di priorita': serve solo a scegliere l'icona.
 TIPI = (
     ("telefono", r"iphone|ipad|galaxy|android|pixel|huawei|xiaomi|redmi|oneplus|oppo|motorola|\bsm-[a-z]"),
@@ -162,6 +164,23 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             porta_su[nid] = su
     dietro = {nid: {m: q for m, q in tab[nid].items() if q != su} for nid, su in porta_su.items()}
 
+    # L'host del router e' uno switch anche lui: il suo ponte sulla LAN dice dietro quale scheda sta ogni MAC (tools/nodo.py).
+    nid_casa, tab_casa, nic_wan = f"h:{ospite_router['id']}" if ospite_router else "", {}, set()
+    if ospite_router and ospite_router.get("fdb"):
+        ponti = {(c.get("mac") or "").lower(): c.get("bridge") for g in ospite_router.get("guest") or [] for c in g.get("nic") or []}
+        router = next(g for g in ospite_router.get("guest") or [] if any((c.get("mac") or "").lower() == mac_lan for c in g.get("nic") or []))
+        tab_casa = {m.lower(): q for m, q in (ospite_router["fdb"].get(ponti[mac_lan]) or {}).items()}
+        altri = {c.get("bridge") for c in router.get("nic") or []} - {ponti[mac_lan]}
+        nic_wan = {n["nome"].split(".")[0] for n in ospite_router.get("nic") or [] if n.get("bridge") in altri}
+        dietro[nid_casa] = tab_casa
+
+    def scheda(nid: str) -> str:
+        """La scheda dell'host del router dietro cui sta un nodo: quella dove si vedono piu' apparati che ha dietro."""
+        c = Counter(tab_casa[m] for m in dietro.get(nid, {}) if m in tab_casa)
+        return c.most_common(1)[0][0] if c else ""
+
+    nome_porta = lambda nid, q: q if nid == nid_casa else f"porta {q}"
+
     def sotto(mac: str) -> tuple[str, str, bool] | None:
         """(nodo, porta, certo) a cui e' attaccato un MAC. Non certo se su quella porta c'e' un AP che non sa dire se il MAC sta dietro di lui."""
         mac = mac.lower()
@@ -214,9 +233,9 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             arco(hid, gid, "Docker · rete interna", True)
     # cavi dichiarati: l'host con un cavo verso lo switch in linea sta a monte, gli altri stanno sotto il loro switch
     for h in hosts:
-        hid, lan_cavi, monte = f"h:{h['id']}", [], False
+        hid, lan_cavi, monte = f"h:{h['id']}", [], h is ospite_router   # chi fa girare il router sta a monte della LAN anche senza uno switch in linea
         if (s := sotto((ip_dev.get(h.get("ip")) or {}).get("mac", ""))) and not h.get("ospitato_da"):   # la misura vale piu' del cavo dichiarato
-            arco(s[0], hid, f"porta {s[1]}", s[2])
+            arco(s[0], hid, nome_porta(s[0], s[1]), s[2])
             continue
         for c in h.get("cavi") or []:
             if f"sw:{c['switch']}" not in nodi:
@@ -233,12 +252,31 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             else:
                 arco(f"sw:{c['switch']}", hid, f"porta {c['porta']} · {c['nic']}", True)
 
+    casa = nid_casa or None
+    mac_di = lambda ip: (ip_dev.get(ip) or {}).get("mac", "").lower()
+
+    # Un AP con piu' cavi puo' stare tra Internet e l'host del router: gli switch di casa lo vedono dalla parte del router, lui vede tutta la casa
+    # da una porta sola e ha un altro cavo dietro cui nessuno risponde (la rete di chi da' Internet).
+    ap_in_linea = None   # (nodo, porta verso la casa, porta verso Internet)
+    for k, v in tab_ap.items() if casa and not linea else ():
+        io, viste = mac_di(v.get("ip")), set(tab[k].values())
+        fuori = [q for q in v.get("su") or [] if q not in viste]
+        if io in tab_casa and nic_wan and tab_casa[io] not in nic_wan:   # l'host lo vede su una scheda che non va verso Internet
+            continue
+        if len(viste) == 1 and len(fuori) == 1 and any(m in tab[k] for m in col_router if m) and (io in tab_casa or any(
+                dietro[sid] for sid in porta_su if sid not in tab_ap and io in tab[sid])) and all(
+                tab[sid][io] == porta_su[sid] for sid in porta_su if sid not in tab_ap and io in tab[sid]):
+            ap_in_linea = (k, viste.pop() + (f" ↔ {tab_casa[io]}" if io in tab_casa else ""), fuori[0])
+            arco(prec, k, f"porta {fuori[0]}", False)
+            prec = k
+            break
+
     def genitore(mac: str, ip: str, w: dict | None) -> tuple[str, str, bool] | None:
         """(id del genitore, etichetta, certo) per un dispositivo o un AP; None se non c'e' una misura."""
         if w and f"ap:{w.get('ap')}" in nodi:
             return f"ap:{w['ap']}", w.get("ssid") or "", True
         if s := sotto(mac):
-            return s[0], f"porta {s[1]}", s[2]
+            return s[0], nome_porta(s[0], s[1]), s[2]
         if mac.lower() in fdb_di:
             sid, porta, _ = fdb_di[mac.lower()]
             return sid, f"porta {porta}", True
@@ -247,6 +285,8 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             sw, port = r["foglia"][0]
             if sw in linea:   # uno switch in linea con Internet non ha dispositivi di casa: e' rumore di fondo
                 return None
+            if casa and str(port) == porta_su.get(f"sw:{sw}"):   # e' la porta verso il router: sta da quella parte, non sotto lo switch
+                return casa, "", False
             return f"sw:{sw}", f"porta {port}", True
         if hosts:   # con gli host noti: dietro la porta da cui esce la sonda (dedotto), altrimenti niente linea
             if porta_sonda and porta_sonda[0] in switch and r and r.get("visto") and not r.get("porte"):
@@ -267,14 +307,14 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
                 su = [(s, q) for s, q in pp if s != n and s not in linea and (s, q) not in origine]
                 sue = [q for s, q in pp if s == n]
                 if s := sotto(x["mac"]):
-                    arco(s[0], f"sw:{n}", f"porta {s[1]}" + (f" ↔ porta {porta_su[f'sw:{n}']}" if f"sw:{n}" in porta_su else ""), s[2])
+                    arco(s[0], f"sw:{n}", nome_porta(s[0], s[1]) + (f" ↔ porta {porta_su[f'sw:{n}']}" if f"sw:{n}" in porta_su else ""), s[2])
                 elif len(su) == 1:
                     arco(f"sw:{su[0][0]}", f"sw:{n}", f"porta {su[0][1]}" + (f" ↔ porta {sue[0]}" if sue else ""), True)
             continue
         if x["ip"] in ip_host or x["mac"].lower() in mac_ospiti:
             continue   # e' gia' disegnato come host o come ospite
         if x["ip"] in ip_ap and not x.get("wifi"):
-            if gen := genitore(x["mac"], x["ip"], None):
+            if not (ap_in_linea and ap_in_linea[0] == f"ap:{ip_ap[x['ip']]}") and (gen := genitore(x["mac"], x["ip"], None)):
                 arco(gen[0], f"ap:{ip_ap[x['ip']]}", gen[1], gen[2])
             continue
         if not x["online"]:
@@ -293,34 +333,38 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
             arco(gen[0], nid, gen[1], gen[2])
 
     # Il primo switch della casa, se nessuno sa dire dove sta: attaccato all'host che fa girare il router.
-    casa = f"h:{ospite_router['id']}" if ospite_router else None
     if casa and porta_su and not any(a["a"] == casa for a in archi):   # nessun cavo dichiarato: il router sta oltre lo switch in linea, dalla parte della sonda
-        q = ((p.get("tabelle") or {}).get(linea[-1]) or {}).get("sonda") if linea else None
+        q = ((p.get("tabelle") or {}).get(linea[-1]) or {}).get("sonda") if linea else ap_in_linea[1] if ap_in_linea else None
         arco(prec, casa, f"porta {q}" if q else "", bool(q))
     for nid in porta_su:
         if casa and nid.startswith("sw:") and nid[3:] not in linea and dietro[nid] and not any(a["a"] == nid for a in archi):
             sopra = min((k for k in dietro if set(dietro[nid]) < set(dietro[k])), key=lambda k: len(dietro[k]), default=None)
+            sopra = None if sopra == nid_casa else sopra
             q = {dietro[sopra][m] for m in dietro[nid]} if sopra else set()
             if len(q) == 1:
                 arco(sopra, nid, f"porta {q.pop()} ↔ porta {porta_su[nid]}", True)
             elif not sopra:
-                arco(casa, nid, f"porta {porta_su[nid]}", True)
+                arco(casa, nid, (f"{scheda(nid)} ↔ " if scheda(nid) else "") + f"porta {porta_su[nid]}", True)
     # Un solo switch senza posto e una sola porta di AP con un cavo e nessun apparato riconosciuto: per esclusione vanno insieme.
     soli = [n for n in switch if n not in linea and not any(a["a"] == f"sw:{n}" and a["certo"] for a in archi)]
-    libere = [(k, q) for k, v in tab_ap.items() if k in porta_su for q in v.get("su") or [] if q != porta_su[k] and q not in dietro[k].values()]
+    libere = [(k, q) for k, v in tab_ap.items() if k in porta_su for q in v.get("su") or [] if q != porta_su[k] and q not in dietro[k].values()
+              and not (ap_in_linea and ap_in_linea[0] == k)]
+    if len(soli) == 1:   # gli altri switch devono vedere i due dalla stessa parte
+        io = mac_di(switch[soli[0]].get("ip"))
+        libere = [(k, q) for k, q in libere if not any(io in t and t.get(mac_di(tab_ap[k].get("ip")), t[io]) != t[io] for t in tab.values())]
     if len(soli) == 1 and len(libere) == 1:
         sid = f"sw:{soli[0]}"
         archi[:] = [a for a in archi if a["a"] != sid]
         arco(libere[0][0], sid, f"porta {libere[0][1]}" + (f" ↔ porta {porta_su[sid]}" if sid in porta_su else ""), False)
 
-    noti = {n.get("ip") for n in nodi.values()} | {x["ip"] for x in disp} | ip_host | set(ip_switch) | set(ip_ap)
+    noti = {n.get("ip") for n in nodi.values()} | {x["ip"] for x in disp} | ip_host | set(ip_switch) | set(ip_ap) | set(p.get("assenti") or [])   # assenti: switch configurati che non rispondono piu'
     famiglia = {"switch": "rete", "access point": "rete", "router": "rete", "hypervisor": "server", "nas": "server", "stampante": "stampante",
                 "telecamera": "iot", "tv/media": "tv", "telefono": "telefono", "pc": "pc", "server": "server"}
     for ip, h in sh.items():
         mac = (h.get("mac") or "").lower()
         if ip in noti or not (h.get("tipo") or mac) or f"sw:{ip}" in nodi or mac in mac_dev or mac in mac_ospiti:
             continue
-        nome = next(iter((h.get("mdns") or {}).get("nomi") or []), "") or (h.get("ssdp") or {}).get("friendlyName") or ip
+        nome = annunciato(h) or ip
         nid = f"d:{mac or ip}"
         nodi[nid] = {"id": nid, "tipo": "lan", "nome": nome, "ip": ip, "mac": mac, "online": True, "produttore": h.get("produttore") or "", "mac_privato": False,
                      "icona": famiglia.get(h.get("tipo"), "altro"), "os": h.get("os") or "", "ruolo": h.get("ruolo") or "", "fonti": ["scoperta"],
@@ -394,12 +438,13 @@ def costruisci(disp: list[dict], aps: dict[str, dict], porte: dict | None, opn: 
                 rete_v = next((r for t, r in reti_vlan if t == v_porta), None)
                 chi = [y for y in disp if rete_v and y.get("ip") and ipaddress.ip_address(y["ip"]) in rete_v and not y.get("wifi") and not y.get("mac_privato")
                        and y["mac"].lower() not in mac_ospiti and y["mac"].lower() not in mac_host and y["mac"].lower() != mac_lan and y["ip"] not in ip_ap
-                       and not any(a["a"] == f"d:{y['mac']}" for a in archi)]
+                       and not any(a["a"] == f"d:{y['mac']}" and a["da"] != nid_casa for a in archi)]   # "dietro la scheda dell'host" e' vago: vale meno della porta
                 if len(chi) == 1 and sum(z.get("pvid") == v_porta and z["su"] and z["n"] not in usate for z in porte_drv) == 1:
                     y = chi[0]
                     nid = f"d:{y['mac']}"
                     if nid not in nodi:
                         nascosti -= 1
+                    archi[:] = [a for a in archi if a["a"] != nid]
                     nodi[nid] = {"id": nid, "tipo": "lan", "nome": y["nome"], "ip": y["ip"], "mac": y["mac"], "online": bool(y["online"]), "produttore": y.get("produttore") or "",
                                  "mac_privato": False, "icona": ICONA_RUOLO.get(rc_di(y["mac"]).get("ruolo")) or tipo_dispositivo(y["nome"], y.get("produttore") or "", False),
                                  "os": rc_di(y["mac"]).get("os") or "", "ruolo": rc_di(y["mac"]).get("ruolo") or "", "fonti": y.get("fonti") or [], "rete": y.get("rete") or "",

@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import accessi_env, totp
+from . import accessi_env, cablaggio, totp
 from .azioni import ErroreAzione, Scrittura, nome_host, valida_ip_lan, valida_mac, valida_nome_libero
 from .merge import qualita_segnale, unisci_dispositivi
 from .registro import Registro
@@ -153,6 +153,7 @@ async def lifespan(app: FastAPI):
         s = await opn.stato()
         _calcola_traffico(s["traffico"])
         stato["opnsense"] = s
+        _scrivi_se_cambia("vlan.json", _vlan_mappate())
 
     async def f_opn_disp():
         stato["dispositivi_opn"] = await opn.dispositivi()
@@ -164,11 +165,13 @@ async def lifespan(app: FastAPI):
         # Nomi dal DNS di OPNsense (dnsmasq) per chi non ne ha uno da lease o host statici.
         disp = unisci_dispositivi(**(stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}),
                                   discovery=stato["discovery"], wifi_clients=[])
-        ips = sorted({x["ip"] for x in disp if x["ip"] and x["nome"] in (x["mac"], x["produttore"])})
+        ips = sorted({x["ip"] for x in disp if x["ip"] and nomi_unici.senza_nome(x)})
         nomi = {}
         for i in range(0, len(ips), 20):
             nomi.update(await opn.nomi_inversi(ips[i:i + 20]))
         stato["nomi_dns"] = nomi
+        _scrivi_se_cambia("da_cercare.json", sorted(({"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti()
+                                                     if x["online"] and x["ip"] and nomi_unici.senza_nome(x)), key=lambda x: x["mac"]))
 
     async def f_blocchi():
         await allinea_blocchi()
@@ -197,6 +200,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(ciclo("opnsense-dispositivi", 15, f_opn_disp)),
         asyncio.create_task(ciclo("opnsense-discovery", 120, f_discovery)),
         asyncio.create_task(ciclo("opnsense-nomi", 120, f_nomi, ritardo=20)),
+        asyncio.create_task(ciclo("cablaggio", 60, controlla_cavi, ritardo=90)),
         asyncio.create_task(ciclo("blocchi", 30, f_blocchi, ritardo=25)),
         asyncio.create_task(ciclo("openwrt-versioni", 6 * 3600, f_openwrt, ritardo=30)),
     ]
@@ -386,8 +390,75 @@ def _arp() -> dict[str, str]:
     return {r["ip"]: r["mac"].lower() for r in (stato["dispositivi_opn"] or {}).get("arp", []) if r.get("ip") and r.get("mac") and not r.get("expired")}
 
 
+def _vlan_mappate() -> list[dict]:
+    """[{"tag","nome","rete"}] delle VLAN con un indirizzo su OPNsense: sono quelle che owlnest puo' raggiungere passando dal router."""
+    out = []
+    for i in (stato["opnsense"] or {}).get("interfacce", []):
+        try:
+            out.append({"tag": int(i["vlan_tag"]), "nome": i.get("description") or "", "rete": str(ipaddress.IPv4Interface(i["addr4"]).network)})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(out, key=lambda v: v["tag"])
+
+
+def _scrivi_se_cambia(nome: str, v) -> None:
+    """File per tools/ascolta_annunci.py: vlan.json (dove chiedere) e da_cercare.json (a chi manca ancora un nome)."""
+    p = _porte_file(nome)
+    if _json_o_none(p) != v:
+        tmp = p.with_name(nome + ".tmp")
+        tmp.write_text(json.dumps(v))
+        tmp.replace(p)
+
+
+def _scoperta() -> dict | None:
+    """scoperta.json; oltre un router la scoperta non vede i MAC, quindi quelli mancanti si prendono dalla tabella ARP di OPNsense."""
+    ris = _json_o_none(_porte_file("scoperta.json"))
+    arp = _arp()
+    for ip, h in ((ris or {}).get("host") or {}).items():
+        if not h.get("mac") and arp.get(ip):
+            h["mac"] = arp[ip]
+    return ris
+
+
+def _nodi_host() -> list[dict]:
+    """Quello che ogni nodo Proxmox dice di se' (tools/nodo.py)."""
+    return [n for p in sorted(_porte_file("x").parent.glob("nodo-*.json")) if (n := _json_o_none(p))]
+
+
+def _inventario() -> dict | None:
+    return cablaggio.unisci_inventario(_json_o_none(_porte_file("inventario.json")), _nodi_host())
+
+
+async def controlla_cavi() -> None:
+    """Rifa' la ricerca delle porte da solo quando un cavo si sposta."""
+    if "guardia" not in ctx:
+        ctx["guardia"], ctx["cavi"] = cablaggio.Guardia(_json_o_none(_porte_file("cablaggio.json"))), {}
+    g, porte = ctx["guardia"], _json_o_none(_porte_file("porte.json"))
+    async def cavi_ap(nome: str):
+        try:
+            d = await ctx["aps"][nome].call("network.device", "status")
+            ctx["cavi"][nome] = [k for k, v in d.items() if v.get("devtype") in ("dsa", "ethernet") and v.get("carrier")]
+        except Exception as e:   # noqa: BLE001 - AP spento o senza permesso: resta l'ultima lettura
+            log.debug("cavi di %s non letti: %s", nome, e)
+    await asyncio.gather(*(cavi_ap(n) for n in ctx["aps"]))
+    arp = _arp()
+    ip_rete = [a["ip"] for a in _ap_mappa().values()] + [v.get("ip") for v in ((porte or {}).get("switch") or {}).values()]
+    apparati = {arp[i] for i in ip_rete if i in arp} | {arp[h["ip"]] for h in (_inventario() or {}).get("host") or [] if h.get("ip") in arp}
+    f = cablaggio.firma(ctx["cavi"], _nodi_host(), apparati, g.nuova or g.vista)
+    try:
+        eta = time.time() - datetime.fromisoformat(porte["quando"]).timestamp()
+    except (TypeError, KeyError, ValueError):
+        eta = None
+    if motivo := g.da_rifare(f, eta):
+        if _avvia_porte("porte"):
+            log.info("ricerca delle porte automatica: %s", motivo)
+            g.fatta(f)
+    if g.vista is not None:
+        _scrivi_se_cambia("cablaggio.json", g.vista)
+
+
 def _apparati(disp: list[dict]) -> dict[str, dict]:
-    return nomi_unici.apparati(disp, _ap_mappa(), _json_o_none(_porte_file("porte.json")), _json_o_none(_porte_file("inventario.json")))
+    return nomi_unici.apparati(disp, _ap_mappa(), _json_o_none(_porte_file("porte.json")), _inventario())
 
 
 def _nomi_scelti() -> tuple[dict, dict, dict]:
@@ -395,10 +466,28 @@ def _nomi_scelti() -> tuple[dict, dict, dict]:
     return reg.nomi_ap(), reg.nomi(), reg.nomi_vista()
 
 
+_annunci_letti: dict = {"firma": None, "nomi": {}}
+
+
+def _annunci() -> dict[str, tuple[str, str]]:
+    """{mac: (nome annunciato, da dove viene)}; i file si rileggono solo quando cambiano, perche' l'elenco si ricalcola di continuo."""
+    sc = _porte_file("scoperta.json")
+    file = sorted(sc.parent.glob("annunci*.json"))
+    firma = []
+    for p in [sc, *file]:
+        try:
+            firma.append((str(p), p.stat().st_mtime_ns))
+        except OSError:
+            pass
+    if firma != _annunci_letti["firma"]:
+        _annunci_letti.update(firma=firma, nomi=nomi_unici.annunci(_json_o_none(sc), [_json_o_none(p) for p in file]))
+    return _annunci_letti["nomi"]
+
+
 def dispositivi_correnti() -> list[dict]:
     d_opn = stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}
     clienti = [c for a in stato["ap"].values() for c in a.get("clienti", [])]
-    disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
+    disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"], annunci=_annunci())
     nomi_unici.applica(disp, _apparati(disp), *_nomi_scelti())
     return sorted(disp, key=lambda x: (not x["online"], x["nome"].lower()))
 
@@ -671,7 +760,7 @@ async def api_mappa(request: Request):
     disp = dispositivi_correnti()
     m = costruisci_mappa(disp, _ap_mappa(), arp=_arp(), porte=_json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
                          riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
-                         inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
+                         inventario=_inventario(), scoperta=_scoperta())
     nomi_unici.applica_mappa(m["nodi"], disp, _apparati(disp), *_nomi_scelti())   # dopo: la struttura usa i nomi interni
     return m
 
@@ -707,26 +796,34 @@ def _ip_o_vuoto(v) -> str:
         return ""
 
 
-@app.post("/api/porte/avvia")
-async def api_porte_avvia(request: Request):
-    u = scrittura(request)
-    stato_p = _json_o_none(_porte_file("porte_stato.json")) or {}
-    if _porte_file("porte_richiesta.json").exists() or stato_p.get("in_corso"):
-        raise HTTPException(409, "ricerca gia' in corso")
-    try:
-        modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
-    except ValueError:
-        modo = "porte"
+def _avvia_porte(modo: str) -> int:
+    """Scrive la richiesta per tools/sonda_porte.py; 0 se una ricerca e' gia' in corso o non c'e' nessuno da misurare."""
+    if _porte_file("porte_richiesta.json").exists() or (_json_o_none(_porte_file("porte_stato.json")) or {}).get("in_corso"):
+        return 0
     try:
         rete = ipaddress.ip_interface(rete_lan()).network
         in_lan = {m: ip for ip, m in _arp().items() if ipaddress.ip_address(ip) in rete}   # chi ha piu' indirizzi si misura da quello della LAN
     except (ErroreAzione, ValueError):
         in_lan = {}
     bersagli = [{"mac": x["mac"], "ip": in_lan.get(x["mac"], x["ip"]), "wifi": bool(x["wifi"])} for x in dispositivi_correnti() if x["online"] and x["ip"]]
-    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
+    if bersagli:
+        _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
+    return len(bersagli)
+
+
+@app.post("/api/porte/avvia")
+async def api_porte_avvia(request: Request):
+    u = scrittura(request)
+    try:
+        modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
+    except ValueError:
+        modo = "porte"
+    n = _avvia_porte(modo)
+    if not n:
+        raise HTTPException(409, "ricerca gia' in corso")
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
-                      oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")
-    return {"ok": True, "totale": len(bersagli)}
+                      oggetto="", dettagli={"dispositivi": n}, esito="ok")
+    return {"ok": True, "totale": n}
 
 
 def _gestiti() -> list[str]:
@@ -774,7 +871,7 @@ def _avvia_scoperta(richiesta: dict) -> None:
 @app.get("/api/scoperta")
 async def api_scoperta(request: Request):
     utente(request)
-    ris = _json_o_none(_porte_file("scoperta.json")) or {}
+    ris = _scoperta() or {}
     cred = _json_o_none(_porte_file("credenziali.json")) or []
     esiti = ris.get("esiti") or {}
     da = []
@@ -782,7 +879,7 @@ async def api_scoperta(request: Request):
         h = ris["host"][ip]
         da.append({"ip": ip, "mac": h.get("mac", ""), "produttore": h.get("produttore", ""), "tipo": h.get("tipo", ""), "os": h.get("os", ""),
                    "metodi": h.get("analizzabile_con", []), "pagina": next(iter(h.get("web") or []), {}),
-                   "nome": next(iter((h.get("mdns") or {}).get("nomi") or []), "")})
+                   "nome": nomi_unici.annunciato(h)})
     return {"stato": _json_o_none(_porte_file("scoperta_stato.json")), "richiesta": _porte_file("scoperta_richiesta.json").exists(),
             "quando": ris.get("quando"), "host": len(ris.get("host") or {}), "da_analizzare": da,
             "credenziali": [{"id": c["id"], "ip": c["ip"], "tipo": c["tipo"], "utente": c.get("utente", ""), "esito": esiti.get(c["id"])} for c in cred]}
@@ -904,8 +1001,8 @@ async def api_scoperta_avvia(request: Request):
         reti_ = [str(ipaddress.ip_network(r.strip(), strict=False)) for r in dati.get("reti") or []]
     except ValueError as e:
         raise HTTPException(400, f"rete non valida: {e}") from e
-    _avvia_scoperta({"reti": reti_, "ascolto": 45, "max_minuti": min(int(dati.get("max_minuti") or 180), 1440)})
-    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="scoperta della rete", oggetto="", dettagli={"reti": reti_ or "locali"}, esito="ok")
+    _avvia_scoperta({"reti": reti_, "vlan": [v["rete"] for v in _vlan_mappate()], "ascolto": 45, "max_minuti": min(int(dati.get("max_minuti") or 180), 1440)})
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="scoperta della rete", oggetto="", dettagli={"reti": reti_ or ["locali", *(v["rete"] for v in _vlan_mappate())]}, esito="ok")
     return {"ok": True}
 
 
@@ -1051,7 +1148,7 @@ async def api_eventi(request: Request):
             letti[chiave] = r.json().get("results", [])
         except httpx.HTTPError as e:
             raise HTTPException(502, f"OpenWISP non ha dato gli eventi: {type(e).__name__}") from e
-    nomi = {**ctx["reg"].nomi(), **{x["mac"]: x["nome"] for x in dispositivi_correnti()}}
+    nomi = {**{m: n for m, (n, _) in _annunci().items()}, **ctx["reg"].nomi(), **{x["mac"]: x["nome"] for x in dispositivi_correnti()}}
     scelti = ctx["reg"].nomi_ap()   # OpenWISP puo' conoscere l'AP con il suo MAC: si riporta al nome mostrato
     nomi_ap = {**scelti, **{d["nome"]: scelti.get(n, n) for n, a in stato["ap"].items() for d in stato["openwisp"] if _stesso_ap(d, n, a)}}
     return {"eventi": eventi(letti["sessioni"], letti["notifiche"], nomi, nomi_ap)}

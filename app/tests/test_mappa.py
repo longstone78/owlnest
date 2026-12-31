@@ -232,5 +232,58 @@ def test_router_con_un_indirizzo_per_vlan_e_apparato_in_vlan():
     assert padre(r, "sw:t") == {"da": "ap:AP1", "a": "sw:t", "porta": "porta lan2 ↔ porta 1", "certo": False}
     assert padre(r, "d:aa:o") == {"da": "sw:t", "a": "d:aa:o", "porta": "porta 4", "certo": False, "vlan": 10}   # unico apparato vero di quella VLAN
     assert r["non_collocati"] == []
+    inv["host"][0]["fdb"] = {"b": {"aa:o": "n0", "aa:p": "n0", "aa:t": "n0"}}   # l'host lo vede dietro la sua scheda: vale lo stesso la porta dello switch
+    r = fai([{**x, "online": True} for x in disp])
+    assert [(a["da"], a["porta"]) for a in r["archi"] if a["a"] == "d:aa:o"] == [("sw:t", "porta 4")]
+    del inv["host"][0]["fdb"]
     r = fai([*disp, d("aa:q", "10.99.10.112", online=False)])   # due candidati: non si sceglie
     assert padre(r, "x:t:4")["da"] == "sw:t" and not any(n["id"] == "d:aa:o" for n in r["nodi"])
+
+
+def test_tolto_lo_switch_in_linea_la_mappa_parte_ancora_da_internet():
+    """Il cavo dichiarato dell'host del router resta verso lo switch di casa: non deve metterlo sotto quello switch, che sta a sua volta sotto l'host."""
+    R = "02:00:00:00:00:99"
+    disp = [d(R, "198.51.100.1"), d("aa:h", "198.51.100.2"), d("aa:1", "198.51.100.31")]
+    inv = {"host": [{"id": "h", "nome": "h", "ip": "198.51.100.2", "cavi": [{"nic": "n0", "switch": "s", "porta": 1}, {"nic": "n1", "switch": "tolto", "porta": None}],
+                     "guest": [{"id": 1, "nome": "router", "tipo": "qemu", "stato": "running", "nic": [{"nome": "net0", "mac": R, "bridge": "b"}]}]}]}
+    porte = {"switch": {"s": {"ip": "192.0.2.5"}}, "origine": [], "dispositivi": {}, "tabelle": {"s": {"sonda": 5, "mac": {R: 1, "aa:h": 1, "aa:1": 2}}}}
+    r = costruisci(disp, {}, porte, lan="198.51.100.1/24", inventario=inv)
+    assert padre(r, "h:h") == {"da": "internet", "a": "h:h", "porta": "", "certo": False}
+    assert padre(r, "sw:s") == {"da": "h:h", "a": "sw:s", "porta": "n0 ↔ porta 1", "certo": True}
+    assert padre(r, "d:aa:1")["da"] == "sw:s" and r["non_collocati"] == []
+
+
+def test_ap_tra_internet_e_l_host_del_router():
+    """AP2 spostato a monte: Internet - AP2 - host del router - s - AP1 - t. Prima restava sotto s, e t non finiva piu' sotto AP1."""
+    R = "02:00:00:00:00:99"
+    disp = [d(R, "198.51.100.1"), d("aa:h", "198.51.100.2"), d("aa:p", "198.51.100.21"), d("aa:q", "198.51.100.22"), d("aa:t", "198.51.100.3"),
+            d("aa:1", "198.51.100.31"), d("aa:2", "198.51.100.32")]
+    inv = {"host": [{"id": "h", "nome": "h", "ip": "198.51.100.2", "cavi": [{"nic": "n0", "switch": "s", "porta": 1}], "guest": [
+        {"id": 1, "nome": "router", "tipo": "qemu", "stato": "running", "nic": [{"nome": "net0", "mac": R, "bridge": "b"}]}]}]}
+    visto = lambda *p: {"visto": True, "porte": [list(x) for x in p], "foglia": [list(p[0])]}
+    porte = {"switch": {"s": {"ip": "192.0.2.5"}, "t": {"ip": "198.51.100.3"}}, "origine": [["s", 5]],
+             "dispositivi": {"aa:q": visto(("s", 1), ("s", 5)), "aa:h": visto(("s", 1), ("s", 5)), "aa:2": visto(("s", 1), ("s", 5))},
+             "tabelle": {"s": {"sonda": 5, "mac": {R: 1, "aa:h": 1, "aa:p": 5, "aa:q": 1, "aa:t": 5, "aa:1": 3, "aa:2": 1}},
+                         "t": {"sonda": 1, "mac": {R: 1, "aa:h": 1, "aa:p": 1, "aa:q": 1, "aa:1": 1}}},
+             "ap": {"AP1": {"ip": "198.51.100.21", "su": ["lan1", "lan2"], "porte": {"aa:h": "lan1", "aa:1": "lan1", "aa:q": "lan1"}},
+                    "AP2": {"ip": "198.51.100.22", "su": ["lan1", "lan3"], "porte": {R: "lan1", "aa:h": "lan1", "aa:p": "lan1", "aa:1": "lan1"}}}}
+    aps = {"AP1": {"ip": "198.51.100.21", "online": True}, "AP2": {"ip": "198.51.100.22", "online": True}}
+    r = costruisci(disp, aps, porte, lan="198.51.100.1/24", inventario=inv)
+    assert padre(r, "ap:AP2") == {"da": "internet", "a": "ap:AP2", "porta": "porta lan3", "certo": False}
+    assert padre(r, "h:h") == {"da": "ap:AP2", "a": "h:h", "porta": "porta lan1", "certo": True}
+    assert padre(r, "sw:s")["da"] == "h:h" and padre(r, "ap:AP1")["da"] == "sw:s"
+    assert padre(r, "sw:t") == {"da": "ap:AP1", "a": "sw:t", "porta": "porta lan2 ↔ porta 1", "certo": False}
+    assert padre(r, "d:aa:2") == {"da": "h:h", "a": "d:aa:2", "porta": "", "certo": False}   # sulla porta verso il router: non sotto lo switch
+    assert len({a["a"] for a in r["archi"]}) == len(r["archi"]) and r["non_collocati"] == []
+    # con la tabella del ponte dell'host (tools/nodo.py) i cavi scritti a mano non servono e le schede si leggono
+    h = inv["host"][0]
+    h |= {"cavi": [], "nic": [{"nome": "n0", "bridge": "b"}, {"nome": "n1", "bridge": "w"}],
+          "fdb": {"b": {"aa:p": "n0", "aa:t": "n0", "aa:1": "n0", "aa:q": "n1"}, "w": {"02:ff": "n1"}}}
+    h["guest"][0]["nic"].append({"nome": "net1", "mac": "02:00:00:00:00:98", "bridge": "w"})
+    r = costruisci(disp, aps, porte, lan="198.51.100.1/24", inventario=inv)
+    assert padre(r, "h:h") == {"da": "ap:AP2", "a": "h:h", "porta": "porta lan1 ↔ n1", "certo": True}
+    assert padre(r, "sw:s") == {"da": "h:h", "a": "sw:s", "porta": "n0 ↔ porta 1", "certo": True}
+    # stesso AP su una scheda che non va verso Internet: sta sotto l'host, dietro quella scheda
+    h["fdb"]["b"]["aa:q"] = "n2"
+    r = costruisci(disp, aps, porte, lan="198.51.100.1/24", inventario=inv)
+    assert padre(r, "h:h")["da"] == "internet" and padre(r, "ap:AP2") == {"da": "h:h", "a": "ap:AP2", "porta": "n2", "certo": True}

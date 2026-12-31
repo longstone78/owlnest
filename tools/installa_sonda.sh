@@ -38,5 +38,17 @@ Unit=owlnest-scoperta.service
 [Install]
 WantedBy=multi-user.target
 U
+cat > /etc/systemd/system/owlnest-annunci.service <<U
+[Unit]
+Description=owlnest: ascolto dei nomi annunciati dai dispositivi
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/usr/bin/python3 $APP/tools/ascolta_annunci.py --file $APP/data/annunci.json
+Restart=always
+RestartSec=30
+[Install]
+WantedBy=multi-user.target
+U
 systemctl daemon-reload
-systemctl enable --now owlnest-sonda.path owlnest-scoperta.path
+systemctl enable --now owlnest-sonda.path owlnest-scoperta.path owlnest-annunci.service
