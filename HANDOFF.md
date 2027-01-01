@@ -1,15 +1,15 @@
 # Passaggio di consegne
 
-Stato al 31 dicembre 2026, per chi continua lo sviluppo di owlnest su un'altra piattaforma.
+Stato al 1° gennaio 2027, per chi continua lo sviluppo di owlnest su un'altra piattaforma.
 Il repository è pubblico: qui non ci sono indirizzi, nomi della rete di casa o credenziali, e non vanno aggiunti.
 
 ## Da dove partire
 
 - `main` è il ramo di riferimento. Per che cosa fa owlnest, i requisiti e l'installazione: [README.it.md](README.it.md).
-- Il lavoro del 30-31 dicembre sta nelle PR da 7 a 15, più la presenza in Home Assistant con le coordinate della zona casa. È tutto in un'unica unione, insieme a questo file: se `main` non
-  contiene ancora `HANDOFF.md`, parti dal ramo `claude/project-thread-46d9hl`.
-- Sul pannello in funzione, al momento del passaggio, manca solo la PR 14 (id dei dispositivi in Home Assistant). La PR 7
-  cambia solo le guide. Il resto del codice installato corrisponde a questo.
+- `main` contiene tutto: le PR da 1 a 16 sono unite o comprese in quelle unite, e non c'è lavoro in sospeso su altri rami.
+  I rami `claude/…` rimasti su GitHub non servono più.
+- Il pannello in funzione corrisponde a `main` (confrontato file per file il 1° gennaio 2027).
+- Se hai clonato il repository prima della PR 16, fai `git pull`: a quel clone mancano le PR da 7 a 16.
 - Test: `cd app && python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt && python -m pytest -q`.
   Girano anche su GitHub a ogni push e pull request (`.github/workflows/test.yml`). Non servono apparati né segreti.
 
@@ -79,9 +79,12 @@ Per scrivere codice e lanciare i test non ne serve nessuno. Servono per spostare
 - mandare a un access point una rete con una password per VLAN tramite OpenWISP;
 - VLAN delle porte: scrittura sui Netgear con il driver attuale, togliere una VLAN, cambiare quella senza tag, ritorno automatico;
 - stampa del foglio Wi-Fi dal pannello vero e lettura dei QR con un telefono;
-- `default_entity_id` (PR 14) con un'entità nuova in Home Assistant.
+- `default_entity_id` (PR 14): è installato e le entità che c'erano hanno tenuto il loro id, ma non è ancora comparso un
+  dispositivo nuovo.
 
 **Limiti noti**
+- Home Assistant scrive avvisi nel log per le coordinate vuote dei dispositivi fuori casa. È voluto: senza il valore vuoto
+  terrebbe le ultime, e la persona resterebbe in casa.
 - Un cavo spostato tra due porte di uno switch Netgear si vede solo alla ricerca successiva, entro 6 ore, o con il pulsante.
 - owlnest non mostra la porta WAN di un access point se non fa parte di `br-lan`.
 - La porta da cui si gestisce un access point non va cambiata da owlnest: la modifica si annulla da sola.
