@@ -6,8 +6,10 @@ Il repository è pubblico: qui non ci sono indirizzi, nomi della rete di casa o 
 ## Da dove partire
 
 - `main` è il ramo di riferimento. Per che cosa fa owlnest, i requisiti e l'installazione: [README.it.md](README.it.md).
-- Il lavoro del 30-31 dicembre sta nelle PR da 7 a 15. Sono tutte in un'unica unione, insieme a questo file: se `main` non
+- Il lavoro del 30-31 dicembre sta nelle PR da 7 a 15, più la presenza in Home Assistant con le coordinate della zona casa. È tutto in un'unica unione, insieme a questo file: se `main` non
   contiene ancora `HANDOFF.md`, parti dal ramo `claude/project-thread-46d9hl`.
+- Sul pannello in funzione, al momento del passaggio, manca solo la PR 14 (id dei dispositivi in Home Assistant). La PR 7
+  cambia solo le guide. Il resto del codice installato corrisponde a questo.
 - Test: `cd app && python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt && python -m pytest -q`.
   Girano anche su GitHub a ogni push e pull request (`.github/workflows/test.yml`). Non servono apparati né segreti.
 
@@ -56,14 +58,17 @@ I servizi sull'host (`owlnest-sonda`, `owlnest-scoperta`, `owlnest-annunci`) li 
 
 | File | A che cosa serve |
 |---|---|
-| `.env` | tutte le impostazioni e le chiavi: OPNsense, OpenWISP, AdGuard, MQTT, accesso admin e 2FA, accessi agli apparati |
+| `.env` | tutte le impostazioni e le chiavi: OPNsense, OpenWISP, AdGuard, MQTT, accesso admin e 2FA, accessi agli apparati, coordinate di casa |
 | `config/aps.json` | elenco degli access point |
 | `config/ca.pem` ed eventuali altri certificati in `config/` | per verificare OPNsense, OpenWISP e access point |
 | `data/owlnest.db` | nomi, profili, scelte delle reti, registro |
 | `data/ap_password.json` | password di ogni access point: **indispensabile** |
-| `data/password.json` | promemoria scritti nella pagina Password |
-| `data/credenziali.json` e gli altri JSON in `data/` | accessi trovati dalla scoperta, mappa e cablaggio |
+| `data/password.json` | promemoria scritti nella pagina Password (nasce con il primo) |
+| `data/credenziali.json` e gli altri JSON in `data/` | accessi trovati dalla scoperta, mappa e cablaggio (alcuni si ricreano da soli) |
 | volume Docker `caddy-data` | la CA locale con la sua chiave privata: senza, i dispositivi vanno rifatti fidare |
+
+Il `.env` in uso contiene anche `SWITCH_ZYXEL_URL/_PASSWORD`, `SWITCH_NETGEAR1_*` e `SWITCH_NETGEAR2_*`: un formato più vecchio degli
+accessi `ACCESSO_*`, ancora letto dal codice.
 
 Per scrivere codice e lanciare i test non ne serve nessuno. Servono per spostare o ricostruire il pannello in funzione.
 
