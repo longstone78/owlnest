@@ -135,6 +135,7 @@ def test_opzioni_rete():
     w2g, w5g = [i for i in nuovo["interfaces"] if i["type"] == "wireless"]
     assert w2g["disabled"] and "disabled" not in w5g
     assert w5g["wireless"]["encryption"]["ieee80211w"] == "2" and w5g["wireless"]["ieee80211r"] is False
+    assert w5g["wireless"]["ft_psk_generate_local"] is False  # con WPA3 le chiavi passano tra gli AP
     assert applica_opzioni(nuovo, di_partenza) == base
     assert valida_opzioni({"banda": "2g"}, o) == {**o, "banda": "2g"}
     with pytest.raises(ErroreAzione):

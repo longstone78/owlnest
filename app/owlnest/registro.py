@@ -38,8 +38,14 @@ class Registro:
               nome TEXT PRIMARY KEY, etichetta TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS vlan_note (
               tag INTEGER PRIMARY KEY, nota TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS wifi_roaming (
+              ssid TEXT PRIMARY KEY, acceso INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS fidati (
               impronta TEXT PRIMARY KEY, utente TEXT NOT NULL, scade REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS canali_automatici (
+              ap TEXT NOT NULL, radio TEXT NOT NULL, canale INTEGER NOT NULL, PRIMARY KEY (ap, radio));
+            CREATE TABLE IF NOT EXISTS canali_giro (
+              id INTEGER PRIMARY KEY, firma TEXT NOT NULL, ts REAL NOT NULL);
         """)
         if "modello" not in [r[1] for r in self.db.execute("PRAGMA table_info(profili)")]:
             self.db.execute("ALTER TABLE profili ADD COLUMN modello INTEGER")
@@ -85,6 +91,14 @@ class Registro:
             self.db.execute("INSERT OR REPLACE INTO vlan_note (tag, nota) VALUES (?,?)", (tag, nota))
         else:
             self.db.execute("DELETE FROM vlan_note WHERE tag = ?", (tag,))
+        self.db.commit()
+
+    # --- 802.11r: la scelta per ogni rete Wi-Fi, valida anche per gli access point aggiunti dopo ---
+    def roaming(self) -> dict[str, bool]:
+        return {s: bool(a) for s, a in self.db.execute("SELECT ssid, acceso FROM wifi_roaming")}
+
+    def imposta_roaming(self, ssid: str, acceso: bool) -> None:
+        self.db.execute("INSERT OR REPLACE INTO wifi_roaming (ssid, acceso) VALUES (?,?)", (ssid, int(acceso)))
         self.db.commit()
 
     # --- browser ricordati: all'accesso non chiedono il codice 2FA ---
@@ -169,4 +183,20 @@ class Registro:
 
     def aggiungi_ap(self, nome: str, url: str) -> None:
         self.db.execute("INSERT OR REPLACE INTO ap_aggiunti (nome, url, aggiunto) VALUES (?,?,?)", (nome, url, time.time()))
+        self.db.commit()
+
+    # --- canali scelti da owlnest: un canale diverso da questo l'ha messo l'utente ---
+    def canali_automatici(self) -> dict[tuple[str, str], int]:
+        return {(r[0], r[1]): r[2] for r in self.db.execute("SELECT ap, radio, canale FROM canali_automatici")}
+
+    def salva_canale_automatico(self, ap: str, radio: str, canale: int) -> None:
+        self.db.execute("INSERT OR REPLACE INTO canali_automatici (ap, radio, canale) VALUES (?,?,?)", (ap, radio, canale))
+        self.db.commit()
+
+    def canali_giro(self) -> tuple[str, float]:
+        """(AP con reti in comune, quando) dell'ultimo controllo dei canali."""
+        return self.db.execute("SELECT firma, ts FROM canali_giro WHERE id = 1").fetchone() or ("", 0.0)
+
+    def salva_canali_giro(self, firma: str, ts: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO canali_giro (id, firma, ts) VALUES (1,?,?)", (firma, ts))
         self.db.commit()

@@ -4,6 +4,7 @@
 U="$1"; IF="${2:-phy0-ap0}"
 D=$(cd "$(dirname "$0")/.." && pwd)
 set -a; . "$D/.env"; set +a
+UBUS_HUB_PASSWORD="${AP_PASSWORD:-$UBUS_HUB_PASSWORD}"   # an AP with its own password: see data/ap_password.json
 call(){ curl -s -m 8 --cacert "${OWLNEST_CA_FILE:-$D/config/ca.pem}" "$U" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"call\",\"params\":[\"$1\",\"$2\",\"$3\",${4:-{\}}]}"; }
 T=$(call 00000000000000000000000000000000 session login "{\"username\":\"$UBUS_HUB_USER\",\"password\":\"$UBUS_HUB_PASSWORD\"}" | python3 -c 'import json,sys;r=json.load(sys.stdin)["result"];print(r[1]["ubus_rpc_session"] if r[0]==0 else "ERR%s"%r[0])')
 echo "login: $T" | sed 's/: [0-9a-f]\{32\}/: ok/'

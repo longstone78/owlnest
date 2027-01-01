@@ -207,21 +207,32 @@ def tabelle(misure: dict, nomi: list, remoti: set = frozenset()) -> dict:
 
 
 def prova(bersagli: list, env: dict, avanzamento) -> dict:
-    ip_sw = {}
+    ip_sw, assenti = {}, []
     sorgenti = {}   # nome -> (funzione contatori, traffico atteso in unita' del contatore, "pacchetti"/"byte")
     zy = None
     if env.get("SWITCH_ZYXEL_URL") and env.get("SWITCH_ZYXEL_PASSWORD"):
         zy = Zyxel(env["SWITCH_ZYXEL_URL"], env["SWITCH_ZYXEL_PASSWORD"])
-        zy.accedi()
-        sorgenti["zyxel"] = (zy.contatori, PING, "pacchetti")
-        ip_sw["zyxel"] = urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or ""
+        try:
+            zy.accedi()
+            sorgenti["zyxel"] = (zy.contatori, PING, "pacchetti")
+            ip_sw["zyxel"] = urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or ""
+        except OSError as e:   # spento o tolto: la mappa si fa con gli altri. Una password rifiutata invece ferma la ricerca e si vede nel pannello
+            print(f"zyxel non raggiungibile, lo salto: {e}", file=sys.stderr)
+            assenti.append(urllib.parse.urlsplit(env["SWITCH_ZYXEL_URL"]).hostname or "")
+            zy = None
     try:
         ns = Nsdp()
         for nome, (mac, ip) in ns.trova().items():
             sorgenti[nome] = ((lambda m=mac: ns.contatori(m)), PING * DIM, "byte")
             ip_sw[nome] = ip
         def foto():
-            return {n: f() for n, (f, _, _) in sorgenti.items()}
+            out = {}
+            for n, (f, _, _) in sorgenti.items():
+                try:
+                    out[n] = f()
+                except OSError:   # staccato durante la ricerca: vale come uno switch che non risponde
+                    out[n] = {}
+            return out
         t0 = time.time(); a = foto(); time.sleep(4); b = foto(); riposo = time.time() - t0
         fondo = {n: {p: tuple(max(0, y - x) / riposo for x, y in zip(a[n].get(p, v), v)) for p, v in b[n].items()} for n in b}   # unita' al secondo
         risultati, misure, grezzi, remoti = {}, {}, {}, set()
@@ -263,7 +274,7 @@ def prova(bersagli: list, env: dict, avanzamento) -> dict:
         tab = {n: {**v, "mac": {m: p for m, p in v["mac"].items() if ":" in m and not m.startswith("switch:")}} for n, v in tabelle(misure, list(sorgenti), remoti).items()}
         for n, v in dubbi(grezzi, tab).items():
             tab[n]["dubbi"] = v
-        return {"switch": {n: {"unita": u, "ip": ip_sw.get(n, "")} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati, "tabelle": tab}
+        return {"switch": {n: {"unita": u, "ip": ip_sw.get(n, "")} for n, (_, _, u) in sorgenti.items()}, "dispositivi": risultati, "tabelle": tab, "assenti": assenti}
     finally:
         if zy:
             zy.esci()
@@ -300,6 +311,25 @@ def porta_mossa(prove: list, atteso: float) -> str:
     return comuni.pop() if len(comuni) == 1 else ""
 
 
+def password_ap() -> dict:
+    """{nome AP: password} scritte da owlnest; chi non c'e' ha ancora quella comune del .env."""
+    try:
+        return json.loads((DATA / "ap_password.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _entra_ap(entra, password: list) -> str:
+    """Prova le password in ordine: mentre owlnest la cambia puo' valere ancora quella vecchia."""
+    prove = [p for p in password if p] or [""]
+    for p in prove[:-1]:
+        try:
+            return entra(p)
+        except Exception:   # noqa: BLE001 - decide l'ultima
+            pass
+    return entra(prove[-1])
+
+
 def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_conto, attesa=time.sleep) -> dict:
     """{nome AP: {"ip", "su": [porte con un cavo], "porte": {mac: porta}}} per gli access point con almeno due cavi collegati."""
     from drivers.openwrt import _entra, _ubus_di
@@ -307,7 +337,7 @@ def porte_ap(ap: list, bersagli: list, env: dict, avanzamento, manda=ping_per_co
     for a in ap:
         try:
             ubus = _ubus_di(a["ip"])
-            sid = _entra(ubus, {"utente": env.get("UBUS_HUB_USER", ""), "password": env.get("UBUS_HUB_PASSWORD", "")})
+            sid = _entra_ap(lambda p: _entra(ubus, {"utente": env.get("UBUS_HUB_USER", ""), "password": p}), [password_ap().get(a["nome"]), env.get("UBUS_HUB_PASSWORD", "")])
             def entrati(ubus=ubus, sid=sid):
                 return {k: v["statistics"]["rx_bytes"] for k, v in ubus(sid, "network.device", "status").items()
                         if v.get("devtype") in ("dsa", "ethernet") and v.get("carrier") and v.get("statistics")}

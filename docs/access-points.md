@@ -32,6 +32,17 @@ Remove the template from the device in OpenWISP to take the permission back. Wit
 ap/permesso-vlan.sh root@192.168.1.11
 ```
 
+## The password of the owlnest user
+
+Every access point has its own password for the rpcd user, so a leak concerns one device only. A new access point gets it from
+the install command. One that still has the common `UBUS_HUB_PASSWORD` gets its own by itself, when it answers and is in OpenWISP:
+the template `owlnest Password` carries a script that can only change the password of that user, and the permission to run it.
+Until the new password works, owlnest keeps using the old one. Without OpenWISP the common password stays.
+
+The passwords are in `data/ap_password.json` (mode 600): **back it up**. If it is lost, or you go back to an owlnest version
+that does not know it, owlnest cannot enter those access points any more: run `ap/setup-ap.sh` again to put back the
+common password. `ap/check-ubus.sh` uses the common one; set `AP_PASSWORD` to try another.
+
 ## VLANs of the ports
 
 The first change on an AP without VLANs turns on VLAN filtering on `br-lan`: every port stays on VLAN 1 without tag,
@@ -45,6 +56,18 @@ From then on this AP does not take Wi-Fi networks on their own VLAN from the owl
 The ACL `app/owlnest/owlnest.acl.json` lists every ubus call. The only command it may run is
 `/etc/owlnest/firmware.sh controlla|aggiorna|stato` (check, upgrade, status), which wraps `owut`. Any other
 `file exec` is refused by rpcd.
+
+## Fast roaming (802.11r)
+
+802.11r lets a device move from one access point to the other without repeating the whole login. It is a choice for each network, in
+the "802.11r" column of the network table, and it is off until you turn it on: some old devices do not join a network that uses it.
+owlnest remembers the choice, so it also applies to access points you add later. It takes effect when at least two access points
+broadcast the network.
+
+It works with WPA2, WPA2+WPA3, WPA3 and with one password per VLAN, and also when one of the access points has the network in its own
+configuration instead of the owlnest template: owlnest then adds the 802.11r options to that section through OpenWISP and leaves the
+rest alone. Password, security and VLAN must be the same, otherwise that access point is left out. With WPA3 the access points must
+reach each other on the network the Wi-Fi is bridged to.
 
 ## HTTPS
 

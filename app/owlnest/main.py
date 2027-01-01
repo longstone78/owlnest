@@ -23,17 +23,19 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import accessi_env, totp
+from . import accessi_env, cablaggio, totp
 from .azioni import ErroreAzione, Scrittura, nome_host, valida_ip_lan, valida_mac, valida_nome_libero
 from .merge import qualita_segnale, unisci_dispositivi
 from .registro import Registro
 from .servizi import (PROTOCOLLI, VPN, Inoltri, Sistema, qr_svg, valida_descrizione, valida_nome_vpn,
                       valida_porta)
 from . import certificati as cert
-from . import config
+from . import canali, config
 from .mappa import costruisci as costruisci_mappa, ssid_vlan_da_uci
 from . import firmware as fw
 from . import permesso_vlan
+from . import password_ap
+from . import promemoria
 from . import reti
 from .eventi import PERIODI, eventi, serie_traffico, volumi
 from .dhcp import DHCP
@@ -115,7 +117,9 @@ def _calcola_traffico(contatori: dict) -> None:
 def avvia_ap(nome: str, url: str) -> None:
     """Crea il client ubus di un AP e il suo ciclo di lettura ogni 5 s (anche per AP aggiunti a caldo)."""
     e = os.environ
-    ap = UbusAP(nome, url, e["UBUS_HUB_USER"], e["UBUS_HUB_PASSWORD"], config.ca_casa())
+    comune, propria = e["UBUS_HUB_PASSWORD"], password_ap.leggi().get(nome)
+    ap = UbusAP(nome, url, e["UBUS_HUB_USER"], propria or comune, config.ca_casa())
+    ap.riserva = comune if propria else ""
     ctx["aps"][nome] = ap
 
     async def f():
@@ -126,6 +130,19 @@ def avvia_ap(nome: str, url: str) -> None:
             ap.sid = None
             raise
     ctx["compiti"].append(asyncio.create_task(ciclo(f"ap:{nome}", 5, f)))
+
+
+async def password_diverse() -> None:
+    """Da' una password propria a ogni AP che risponde e ha ancora quella comune. Chi non risponde o non e' in OpenWISP resta com'e'."""
+    registrati, proprie = dict(_ap_openwisp()), password_ap.leggi()
+    for nome, ap in list(ctx["aps"].items()):
+        if ap.password == proprie.get(nome) or not (stato["ap"].get(nome) or {}).get("online"):
+            continue
+        try:
+            if await password_ap.passo(ap, ctx.get("ow"), (registrati.get(nome) or {}).get("id")):
+                ctx["reg"].annota(utente="owlnest", ip="", azione="password propria per l'access point", oggetto=nome, dettagli={}, esito="ok")
+        except Exception as e:   # noqa: BLE001 - un AP che non riesce non ferma gli altri: vale ancora la password di prima
+            log.warning("password di %s non cambiata: %s", nome, type(e).__name__)
 
 
 @asynccontextmanager
@@ -153,6 +170,7 @@ async def lifespan(app: FastAPI):
         s = await opn.stato()
         _calcola_traffico(s["traffico"])
         stato["opnsense"] = s
+        _scrivi_se_cambia("vlan.json", _vlan_mappate())
 
     async def f_opn_disp():
         stato["dispositivi_opn"] = await opn.dispositivi()
@@ -164,11 +182,13 @@ async def lifespan(app: FastAPI):
         # Nomi dal DNS di OPNsense (dnsmasq) per chi non ne ha uno da lease o host statici.
         disp = unisci_dispositivi(**(stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}),
                                   discovery=stato["discovery"], wifi_clients=[])
-        ips = sorted({x["ip"] for x in disp if x["ip"] and x["nome"] in (x["mac"], x["produttore"])})
+        ips = sorted({x["ip"] for x in disp if x["ip"] and nomi_unici.senza_nome(x)})
         nomi = {}
         for i in range(0, len(ips), 20):
             nomi.update(await opn.nomi_inversi(ips[i:i + 20]))
         stato["nomi_dns"] = nomi
+        _scrivi_se_cambia("da_cercare.json", sorted(({"mac": x["mac"], "ip": x["ip"]} for x in dispositivi_correnti()
+                                                     if x["online"] and x["ip"] and nomi_unici.senza_nome(x)), key=lambda x: x["mac"]))
 
     async def f_blocchi():
         await allinea_blocchi()
@@ -177,6 +197,10 @@ async def lifespan(app: FastAPI):
         stato["openwisp"] = await ow.dispositivi()
         if not ctx.get("gruppo_wifi_id"):
             ctx["gruppo_wifi_id"] = (await ow.gruppo(GRUPPO_WIFI))["id"]
+
+    async def f_canali():
+        if await canali.giro(ctx["aps"], stato["ap"], dict(_ap_openwisp()), ow, ctx["reg"]):
+            stato["openwisp"] = await ow.dispositivi()
 
     async def f_adguard():
         await allinea_adguard()
@@ -197,13 +221,16 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(ciclo("opnsense-dispositivi", 15, f_opn_disp)),
         asyncio.create_task(ciclo("opnsense-discovery", 120, f_discovery)),
         asyncio.create_task(ciclo("opnsense-nomi", 120, f_nomi, ritardo=20)),
+        asyncio.create_task(ciclo("cablaggio", 60, controlla_cavi, ritardo=90)),
         asyncio.create_task(ciclo("blocchi", 30, f_blocchi, ritardo=25)),
         asyncio.create_task(ciclo("openwrt-versioni", 6 * 3600, f_openwrt, ritardo=30)),
     ]
     if ctx["adguard"]:
         compiti.append(asyncio.create_task(ciclo("adguard", 60, f_adguard, ritardo=35)))
     if ow:
+        compiti.append(asyncio.create_task(ciclo("canali", 120, f_canali, ritardo=90)))
         compiti.append(asyncio.create_task(ciclo("openwisp", 30, f_ow)))
+        compiti.append(asyncio.create_task(ciclo("password-ap", 60, password_diverse, ritardo=60)))
     if e.get("MQTT_HOST"):
         compiti.append(asyncio.create_task(mqtt_ha.esegui(dispositivi_correnti, e, lambda x: _errore("mqtt", x))))
     yield
@@ -386,8 +413,75 @@ def _arp() -> dict[str, str]:
     return {r["ip"]: r["mac"].lower() for r in (stato["dispositivi_opn"] or {}).get("arp", []) if r.get("ip") and r.get("mac") and not r.get("expired")}
 
 
+def _vlan_mappate() -> list[dict]:
+    """[{"tag","nome","rete"}] delle VLAN con un indirizzo su OPNsense: sono quelle che owlnest puo' raggiungere passando dal router."""
+    out = []
+    for i in (stato["opnsense"] or {}).get("interfacce", []):
+        try:
+            out.append({"tag": int(i["vlan_tag"]), "nome": i.get("description") or "", "rete": str(ipaddress.IPv4Interface(i["addr4"]).network)})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(out, key=lambda v: v["tag"])
+
+
+def _scrivi_se_cambia(nome: str, v) -> None:
+    """File per tools/ascolta_annunci.py: vlan.json (dove chiedere) e da_cercare.json (a chi manca ancora un nome)."""
+    p = _porte_file(nome)
+    if _json_o_none(p) != v:
+        tmp = p.with_name(nome + ".tmp")
+        tmp.write_text(json.dumps(v))
+        tmp.replace(p)
+
+
+def _scoperta() -> dict | None:
+    """scoperta.json; oltre un router la scoperta non vede i MAC, quindi quelli mancanti si prendono dalla tabella ARP di OPNsense."""
+    ris = _json_o_none(_porte_file("scoperta.json"))
+    arp = _arp()
+    for ip, h in ((ris or {}).get("host") or {}).items():
+        if not h.get("mac") and arp.get(ip):
+            h["mac"] = arp[ip]
+    return ris
+
+
+def _nodi_host() -> list[dict]:
+    """Quello che ogni nodo Proxmox dice di se' (tools/nodo.py)."""
+    return [n for p in sorted(_porte_file("x").parent.glob("nodo-*.json")) if (n := _json_o_none(p))]
+
+
+def _inventario() -> dict | None:
+    return cablaggio.unisci_inventario(_json_o_none(_porte_file("inventario.json")), _nodi_host())
+
+
+async def controlla_cavi() -> None:
+    """Rifa' la ricerca delle porte da solo quando un cavo si sposta."""
+    if "guardia" not in ctx:
+        ctx["guardia"], ctx["cavi"] = cablaggio.Guardia(_json_o_none(_porte_file("cablaggio.json"))), {}
+    g, porte = ctx["guardia"], _json_o_none(_porte_file("porte.json"))
+    async def cavi_ap(nome: str):
+        try:
+            d = await ctx["aps"][nome].call("network.device", "status")
+            ctx["cavi"][nome] = [k for k, v in d.items() if v.get("devtype") in ("dsa", "ethernet") and v.get("carrier")]
+        except Exception as e:   # noqa: BLE001 - AP spento o senza permesso: resta l'ultima lettura
+            log.debug("cavi di %s non letti: %s", nome, e)
+    await asyncio.gather(*(cavi_ap(n) for n in ctx["aps"]))
+    arp = _arp()
+    ip_rete = [a["ip"] for a in _ap_mappa().values()] + [v.get("ip") for v in ((porte or {}).get("switch") or {}).values()]
+    apparati = {arp[i] for i in ip_rete if i in arp} | {arp[h["ip"]] for h in (_inventario() or {}).get("host") or [] if h.get("ip") in arp}
+    f = cablaggio.firma(ctx["cavi"], _nodi_host(), apparati, g.nuova or g.vista)
+    try:
+        eta = time.time() - datetime.fromisoformat(porte["quando"]).timestamp()
+    except (TypeError, KeyError, ValueError):
+        eta = None
+    if motivo := g.da_rifare(f, eta):
+        if _avvia_porte("porte"):
+            log.info("ricerca delle porte automatica: %s", motivo)
+            g.fatta(f)
+    if g.vista is not None:
+        _scrivi_se_cambia("cablaggio.json", g.vista)
+
+
 def _apparati(disp: list[dict]) -> dict[str, dict]:
-    return nomi_unici.apparati(disp, _ap_mappa(), _json_o_none(_porte_file("porte.json")), _json_o_none(_porte_file("inventario.json")))
+    return nomi_unici.apparati(disp, _ap_mappa(), _json_o_none(_porte_file("porte.json")), _inventario())
 
 
 def _nomi_scelti() -> tuple[dict, dict, dict]:
@@ -395,10 +489,28 @@ def _nomi_scelti() -> tuple[dict, dict, dict]:
     return reg.nomi_ap(), reg.nomi(), reg.nomi_vista()
 
 
+_annunci_letti: dict = {"firma": None, "nomi": {}}
+
+
+def _annunci() -> dict[str, tuple[str, str]]:
+    """{mac: (nome annunciato, da dove viene)}; i file si rileggono solo quando cambiano, perche' l'elenco si ricalcola di continuo."""
+    sc = _porte_file("scoperta.json")
+    file = sorted(sc.parent.glob("annunci*.json"))
+    firma = []
+    for p in [sc, *file]:
+        try:
+            firma.append((str(p), p.stat().st_mtime_ns))
+        except OSError:
+            pass
+    if firma != _annunci_letti["firma"]:
+        _annunci_letti.update(firma=firma, nomi=nomi_unici.annunci(_json_o_none(sc), [_json_o_none(p) for p in file]))
+    return _annunci_letti["nomi"]
+
+
 def dispositivi_correnti() -> list[dict]:
     d_opn = stato["dispositivi_opn"] or {"leases": [], "static_hosts": [], "arp": []}
     clienti = [c for a in stato["ap"].values() for c in a.get("clienti", [])]
-    disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"])
+    disp = unisci_dispositivi(**d_opn, discovery=stato["discovery"], wifi_clients=clienti, nomi_dns=stato["nomi_dns"], annunci=_annunci())
     nomi_unici.applica(disp, _apparati(disp), *_nomi_scelti())
     return sorted(disp, key=lambda x: (not x["online"], x["nome"].lower()))
 
@@ -671,7 +783,7 @@ async def api_mappa(request: Request):
     disp = dispositivi_correnti()
     m = costruisci_mappa(disp, _ap_mappa(), arp=_arp(), porte=_json_o_none(_porte_file("porte.json")), lan=lan, vlan=vlan, ssid_vlan=ssid_vlan,
                          riconosciuti=_json_o_none(_porte_file("riconosciuti.json")),
-                         inventario=_json_o_none(_porte_file("inventario.json")), scoperta=_json_o_none(_porte_file("scoperta.json")))
+                         inventario=_inventario(), scoperta=_scoperta())
     nomi_unici.applica_mappa(m["nodi"], disp, _apparati(disp), *_nomi_scelti())   # dopo: la struttura usa i nomi interni
     return m
 
@@ -707,26 +819,34 @@ def _ip_o_vuoto(v) -> str:
         return ""
 
 
-@app.post("/api/porte/avvia")
-async def api_porte_avvia(request: Request):
-    u = scrittura(request)
-    stato_p = _json_o_none(_porte_file("porte_stato.json")) or {}
-    if _porte_file("porte_richiesta.json").exists() or stato_p.get("in_corso"):
-        raise HTTPException(409, "ricerca gia' in corso")
-    try:
-        modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
-    except ValueError:
-        modo = "porte"
+def _avvia_porte(modo: str) -> int:
+    """Scrive la richiesta per tools/sonda_porte.py; 0 se una ricerca e' gia' in corso o non c'e' nessuno da misurare."""
+    if _porte_file("porte_richiesta.json").exists() or (_json_o_none(_porte_file("porte_stato.json")) or {}).get("in_corso"):
+        return 0
     try:
         rete = ipaddress.ip_interface(rete_lan()).network
         in_lan = {m: ip for ip, m in _arp().items() if ipaddress.ip_address(ip) in rete}   # chi ha piu' indirizzi si misura da quello della LAN
     except (ErroreAzione, ValueError):
         in_lan = {}
     bersagli = [{"mac": x["mac"], "ip": in_lan.get(x["mac"], x["ip"]), "wifi": bool(x["wifi"])} for x in dispositivi_correnti() if x["online"] and x["ip"]]
-    _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
+    if bersagli:
+        _porte_file("porte_richiesta.json").write_text(json.dumps({"bersagli": bersagli, "modo": modo, "wan": _ip_o_vuoto(_wan(stato["opnsense"]).get("gateway")), "ap": [{"nome": n, "ip": a["ip"]} for n, a in _ap_mappa().items() if a["online"]]}))
+    return len(bersagli)
+
+
+@app.post("/api/porte/avvia")
+async def api_porte_avvia(request: Request):
+    u = scrittura(request)
+    try:
+        modo = "nmap" if (await request.json()).get("modo") == "nmap" else "porte"
+    except ValueError:
+        modo = "porte"
+    n = _avvia_porte(modo)
+    if not n:
+        raise HTTPException(409, "ricerca gia' in corso")
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="riconoscimento dispositivi (nmap)" if modo == "nmap" else "ricerca porte switch",
-                      oggetto="", dettagli={"dispositivi": len(bersagli)}, esito="ok")
-    return {"ok": True, "totale": len(bersagli)}
+                      oggetto="", dettagli={"dispositivi": n}, esito="ok")
+    return {"ok": True, "totale": n}
 
 
 def _gestiti() -> list[str]:
@@ -758,7 +878,7 @@ def _accessi_noti() -> list[dict]:
     if e.get("OPNSENSE_URL"):
         add(e["OPNSENSE_URL"], "opnsense", utente=e.get("OPNSENSE_KEY", ""), password=e.get("OPNSENSE_SECRET", ""))
     for a in ctx["aps"].values():
-        add(a.url, "openwrt", utente=e.get("UBUS_HUB_USER", ""), password=e.get("UBUS_HUB_PASSWORD", ""))
+        add(a.url, "openwrt", utente=e.get("UBUS_HUB_USER", ""), password=getattr(a, "password", e.get("UBUS_HUB_PASSWORD", "")))
     for v in accessi_env.leggi(accessi_env.percorso_env()):   # quelli inseriti dalla scheda del dispositivo: sostituiscono i precedenti dello stesso IP
         out = [o for o in out if o["ip"] != v["ip"]]
         out.append({"id": f"env:{v['ip']}", "ip": v["ip"], "tipo": "web", "driver": v.get("driver", ""), "utente": v.get("utente", ""), "password": v.get("password", "")})
@@ -774,7 +894,7 @@ def _avvia_scoperta(richiesta: dict) -> None:
 @app.get("/api/scoperta")
 async def api_scoperta(request: Request):
     utente(request)
-    ris = _json_o_none(_porte_file("scoperta.json")) or {}
+    ris = _scoperta() or {}
     cred = _json_o_none(_porte_file("credenziali.json")) or []
     esiti = ris.get("esiti") or {}
     da = []
@@ -782,7 +902,7 @@ async def api_scoperta(request: Request):
         h = ris["host"][ip]
         da.append({"ip": ip, "mac": h.get("mac", ""), "produttore": h.get("produttore", ""), "tipo": h.get("tipo", ""), "os": h.get("os", ""),
                    "metodi": h.get("analizzabile_con", []), "pagina": next(iter(h.get("web") or []), {}),
-                   "nome": next(iter((h.get("mdns") or {}).get("nomi") or []), "")})
+                   "nome": nomi_unici.annunciato(h)})
     return {"stato": _json_o_none(_porte_file("scoperta_stato.json")), "richiesta": _porte_file("scoperta_richiesta.json").exists(),
             "quando": ris.get("quando"), "host": len(ris.get("host") or {}), "da_analizzare": da,
             "credenziali": [{"id": c["id"], "ip": c["ip"], "tipo": c["tipo"], "utente": c.get("utente", ""), "esito": esiti.get(c["id"])} for c in cred]}
@@ -904,8 +1024,8 @@ async def api_scoperta_avvia(request: Request):
         reti_ = [str(ipaddress.ip_network(r.strip(), strict=False)) for r in dati.get("reti") or []]
     except ValueError as e:
         raise HTTPException(400, f"rete non valida: {e}") from e
-    _avvia_scoperta({"reti": reti_, "ascolto": 45, "max_minuti": min(int(dati.get("max_minuti") or 180), 1440)})
-    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="scoperta della rete", oggetto="", dettagli={"reti": reti_ or "locali"}, esito="ok")
+    _avvia_scoperta({"reti": reti_, "vlan": [v["rete"] for v in _vlan_mappate()], "ascolto": 45, "max_minuti": min(int(dati.get("max_minuti") or 180), 1440)})
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="scoperta della rete", oggetto="", dettagli={"reti": reti_ or ["locali", *(v["rete"] for v in _vlan_mappate())]}, esito="ok")
     return {"ok": True}
 
 
@@ -983,7 +1103,7 @@ async def api_vlan_elimina(tag: int, request: Request):
     conferma_codice(request, await request.json())
 
     async def fn():
-        if ctx.get("ow") and any(reti.leggi(t)["vlan"] == tag for t in await reti.elenco(ctx["ow"])):
+        if ctx.get("ow") and any(tag in (r["vlan"], *r.get("vlans", ())) for r in map(reti.leggi, await reti.elenco(ctx["ow"]))):
             raise ErroreAzione("Una rete Wi‑Fi usa questa VLAN: elimina prima la rete")
         return await ctx["scr"].in_sicurezza(f"rimozione VLAN {tag}", lambda: ctx["vlan"].elimina(tag))
 
@@ -1051,7 +1171,7 @@ async def api_eventi(request: Request):
             letti[chiave] = r.json().get("results", [])
         except httpx.HTTPError as e:
             raise HTTPException(502, f"OpenWISP non ha dato gli eventi: {type(e).__name__}") from e
-    nomi = {**ctx["reg"].nomi(), **{x["mac"]: x["nome"] for x in dispositivi_correnti()}}
+    nomi = {**{m: n for m, (n, _) in _annunci().items()}, **ctx["reg"].nomi(), **{x["mac"]: x["nome"] for x in dispositivi_correnti()}}
     scelti = ctx["reg"].nomi_ap()   # OpenWISP puo' conoscere l'AP con il suo MAC: si riporta al nome mostrato
     nomi_ap = {**scelti, **{d["nome"]: scelti.get(n, n) for n, a in stato["ap"].items() for d in stato["openwisp"] if _stesso_ap(d, n, a)}}
     return {"eventi": eventi(letti["sessioni"], letti["notifiche"], nomi, nomi_ap)}
@@ -1079,6 +1199,80 @@ def conferma_codice(request: Request, dati: dict) -> None:
 
 
 # --- porte aperte -------------------------------------------------------------
+def _nomi_per_ip() -> dict[str, str]:
+    """{ip: nome mostrato} con le stesse regole delle altre pagine."""
+    disp = dispositivi_correnti()
+    scelti = _nomi_scelti()
+    out = {x["ip"]: x["nome"] for x in sorted(disp, key=lambda x: x["online"]) if x.get("ip")}   # a pari indirizzo vale chi e' acceso
+    return {**out, **{k: nomi_unici._nome(a, {}, *scelti) for k, a in _apparati(disp).items() if re.fullmatch(r"[0-9.]+", k)}}
+
+
+def _password_note() -> list[dict]:
+    """Le password che owlnest usa per entrare negli apparati. "uso" dice a che serve quella di un utente creato apposta per owlnest."""
+    nomi, out = _nomi_per_ip(), []
+    for v in _accessi_noti():
+        auto, driver = v["id"].startswith("auto:"), v.get("driver", "")
+        uso = "api" if driver == "opnsense" else "" if not auto or driver != "openwrt" else "condivisa" if v.get("password") == os.environ.get("UBUS_HUB_PASSWORD") else "servizio"
+        out.append({"nome": nomi.get(v["ip"], ""), "indirizzo": v["ip"], "driver": driver, "utente": v.get("utente", ""), "password": v.get("password", ""), "uso": uso})
+    for c in _json_o_none(_porte_file("credenziali.json")) or []:
+        out.append({"nome": "" if c["ip"] == "*" else nomi.get(c["ip"], ""), "indirizzo": c["ip"], "driver": "", "utente": c.get("utente", ""),
+                    "password": c.get("password") or c.get("community", ""), "uso": c["tipo"]})
+    if os.environ.get("ADGUARD_PASSWORD"):
+        out.append({"nome": "AdGuard Home", "indirizzo": urlsplit(os.environ.get("ADGUARD_URL", "")).netloc, "driver": "",
+                    "utente": os.environ.get("ADGUARD_USER", ""), "password": os.environ["ADGUARD_PASSWORD"], "uso": ""})
+    return out
+
+
+@app.post("/api/password/mostra")
+async def api_password_mostra(request: Request, response: Response):
+    """Tutte le password degli apparati, con un codice 2FA nuovo. Nel registro va solo che sono state mostrate."""
+    u = scrittura(request)
+    conferma_codice(request, await request.json())
+    try:
+        mie = promemoria.leggi(_porte_file("password.json"))
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    note = _password_note()
+    coperti = {v["indirizzo"] for v in mie}
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password degli apparati mostrate", oggetto="", dettagli={}, esito="ok")
+    response.headers["Cache-Control"] = "no-store"
+    return {"mie": mie, "note": [v for v in note if v["password"] or v["indirizzo"] not in coperti]}
+
+
+@app.post("/api/password")
+async def api_password_salva(request: Request):
+    """Aggiunge o cambia una password scritta dall'utente. Non la manda all'apparato."""
+    u = scrittura(request)
+    dati = await request.json()
+    vid = str(dati.get("id") or "")
+    try:
+        voce = promemoria.pulisci(dati)
+        nuovo = promemoria.salva(_porte_file("password.json"), voce, vid)
+    except KeyError as e:
+        raise HTTPException(404, "questa password non c'è più") from e
+    except json.JSONDecodeError as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except OSError as e:
+        raise HTTPException(500, "non riesco a scrivere il file delle password") from e
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password di un apparato salvata", oggetto=voce["nome"], dettagli={"utente": voce["utente"]}, esito="ok")
+    return {"ok": True, "id": nuovo}
+
+
+@app.post("/api/password/{vid}/elimina")
+async def api_password_elimina(vid: str, request: Request):
+    u = scrittura(request)
+    try:
+        nome = promemoria.elimina(_porte_file("password.json"), vid)
+    except KeyError as e:
+        raise HTTPException(404, "questa password non c'è più") from e
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, "il file delle password salvate non si legge: non è stato toccato") from e
+    ctx["reg"].annota(utente=u, ip=ip_client(request), azione="password di un apparato eliminata", oggetto=nome, dettagli={}, esito="ok")
+    return {"ok": True}
+
+
 @app.get("/api/inoltri")
 async def api_inoltri(request: Request):
     utente(request)
@@ -1295,9 +1489,11 @@ async def api_wifi(request: Request):
         nome, a = next(((k, v) for k, v in stato["ap"].items() if _stesso_ap(d, k, v)), (d["nome"], {}))
         membri.append({"nome": nome, "config": d.get("config"), "online": a.get("online", False),
                        "radio": [r for r in a.get("radio", []) if r.get("ssid") == ssid]})
-    o = leggi_opzioni((await _ow().template(GRUPPO_WIFI)).get("config") or {})
+    cfg = (await _ow().template(GRUPPO_WIFI)).get("config") or {}
+    o = leggi_opzioni(cfg)
+    roaming = any((i.get("wireless") or {}).get("ieee80211r") for i in cfg.get("interfaces", []))
     return {"ssid": ssid, "chiave": chiave, "membri": membri, **o,
-            "qr": qr_svg(qr_wifi(ssid, chiave, o["nascosta"])) if ssid and chiave else None}
+            "roaming": roaming, "qr": qr_svg(qr_wifi(ssid, chiave, o["nascosta"])) if ssid and chiave else None}
 
 
 @app.post("/api/wifi")
@@ -1319,8 +1515,9 @@ async def api_wifi_imposta(request: Request):
 
     async def fn():
         await ow.imposta_contesto(g, {**vecchio, K_ssid: ssid, K_wifi_key: chiave})
-        if o != prima:
-            await ow.imposta_config_template(t["id"], applica_opzioni(t["config"], o))
+        nuova = applica_opzioni(t["config"], o)
+        if nuova != t["config"]:
+            await ow.imposta_config_template(t["id"], nuova)
         stato["openwisp"] = await ow.dispositivi()
         return {}
 
@@ -1381,8 +1578,133 @@ async def api_reti(request: Request):
                 altre.setdefault(ssid, {})[x["nome"]] = any(v["acceso"] for v in radio.values())
     for r, t in zip(nostre, modelli):  # radio su cui il template crea la rete
         r["radio"] = sorted({v["device"] for v in reti.sezioni_template(t).values() if v["disabled"] != "1"})
+    quadro = await _con_rete([{"nome": x["nome"], "id": x["id"], "sezioni": lette[x["nome"]][1], "config": config_ap[x["nome"]],
+                               "assegnati": x["reti"], "bande": x["bande"]} for x in ap if x["config"]])
+    scelte = ctx["reg"].roaming()
+
+    def roaming(ssid: str, dal_template: bool = False) -> dict:
+        """La scelta per la rete e a che punto è. Senza una scelta vale quello che c'è già sugli AP."""
+        p = _senza_segreti(reti.piano_roaming(ssid, quadro, modelli))
+        return {"scelto": scelte.get(ssid, dal_template or bool(p and p["attivo"])), "piano": p}
+
+    for r in nostre:
+        r["roaming"] = roaming(r["ssid"], r["roaming"])
+    for f, nome in zip(fisse, (GRUPPO_WIFI, TEMPLATE_OSPITI)):
+        cfg = next((t.get("config") for t in tutti if t.get("name") == nome), None) or {}
+        f["roaming"] = {"scelto": any((i.get("wireless") or {}).get("ieee80211r") for i in cfg.get("interfaces", [])), "piano": None}
     return {"reti": nostre, "ap": ap, "fisse": fisse, "note": ctx["reg"].note_vlan(),
-            "altre": [{"ssid": s, "ap": v} for s, v in sorted(altre.items())]}
+            "altre": [{"ssid": s, "ap": v, "roaming": roaming(s)} for s, v in sorted(altre.items())]}
+
+
+def _senza_segreti(piano: dict | None) -> dict | None:
+    return piano and {k: piano[k] for k in ("attivo", "possibile", "ap", "esclusi")}
+
+
+async def _con_rete(ap: list[dict]) -> list[dict]:
+    """Aggiunge a ogni AP la configurazione "network": serve solo se una sua rete non sta sulla LAN."""
+    async def leggi(a: dict) -> dict:
+        if all(x.get("network") in ("lan", ["lan"]) for x in a["sezioni"].values() if x.get("ssid")):
+            return {}
+        try:
+            return (await _ubus(ctx["aps"][a["nome"]].call, "uci", "get", {"config": "network"})).get("values") or {}
+        except (ErroreAzione, KeyError) as e:
+            log.warning("%s: rete dell'AP non letta: %s", a["nome"], e)
+            return {}
+    return [{**a, "rete": n} for a, n in zip(ap, await asyncio.gather(*(leggi(a) for a in ap)))]
+
+
+async def _roaming(ow, ssid: str, acceso: bool) -> list[str]:
+    """Applica agli AP la scelta di 802.11r per una rete. Accenderlo ha effetto solo se la trasmettono almeno due AP
+    con la stessa password, sicurezza e VLAN. Restituisce gli AP interessati."""
+    registrati = [(n, d) for n, d in _ap_openwisp() if d.get("config")]
+    tutti, modelli = await ow._tutti("controller/template/"), await reti.elenco(ow)
+    lette = await asyncio.gather(*(_wireless_o_niente(n) for n, _ in registrati))
+    quadro = []
+    for (n, d), (_, sezioni) in zip(registrati, lette):
+        conf, assegnati = await reti.templates_di(ow, d["id"])
+        quadro.append({"nome": n, "id": d["id"], "sezioni": sezioni, "config": conf, "assegnati": assegnati,
+                       "bande": reti.stato_radio(sezioni, conf, tutti, assegnati)})
+    if not acceso:
+        return await reti.spegni_roaming(ow, ssid, quadro, modelli)
+    piano = reti.piano_roaming(ssid, await _con_rete(quadro), modelli)
+    if not piano or not piano["possibile"]:
+        return []
+    if not piano["attivo"]:
+        await reti.accendi_roaming(ow, piano)
+    return piano["ap"]
+
+
+async def _roaming_dopo(ow, ssid: str, dettagli: dict) -> None:
+    """Una rete appena accesa su un AP: se per quella rete 802.11r è stato scelto, vale anche lì."""
+    try:
+        scelto = ctx["reg"].roaming().get(ssid)
+        if scelto is None:   # rete rinominata o creata prima della scelta: vale il suo template
+            scelto = any(r["ssid"] == ssid and r["roaming"] for r in map(reti.leggi, await reti.elenco(ow)))
+        if not scelto:
+            return
+        if nomi := await _roaming(ow, ssid, True):
+            dettagli["802.11r"] = nomi
+    except Exception as e:
+        log.warning("802.11r su %s: %s", ssid, e)
+        raise ErroreAzione(f"La rete è accesa, ma 802.11r non si è attivato: {e}") from e
+
+
+@app.post("/api/reti/roaming")
+async def api_reti_roaming(request: Request):
+    u = scrittura(request)
+    dati = await request.json()
+    ssid, acceso = str(dati.get("ssid", "")), bool(dati.get("acceso"))
+    ow = _ow()
+    if not ssid:
+        raise HTTPException(400, "Rete non valida")
+    dettagli = {"ssid": ssid}
+
+    async def fn():
+        contesto = (await ow.gruppo(GRUPPO_WIFI)).get("context") or {}
+        fissa = {contesto.get(K_ospiti_ssid): TEMPLATE_OSPITI, contesto.get(K_ssid): GRUPPO_WIFI}.get(ssid)
+        if fissa:   # rete di casa e ospiti: lo stesso template su tutti gli AP
+            t = await ow.template(fissa)
+            nuova = reti.con_roaming(t["config"], acceso, reti.dominio(fissa, None))
+            if nuova != t["config"]:
+                await ow.imposta_config_template(t["id"], nuova)
+        else:
+            ctx["reg"].imposta_roaming(ssid, acceso)   # prima: la scelta vale anche se un AP adesso non risponde
+            dettagli["ap"] = await _roaming(ow, ssid, acceso)
+        stato["openwisp"] = await ow.dispositivi()
+        return {}
+
+    await esegui(request, u, "accendi 802.11r" if acceso else "spegni 802.11r", ssid, dettagli, fn)
+    return {"ok": True}
+
+
+@app.get("/api/reti/accessi")
+async def api_reti_accessi(request: Request):
+    """Password e QR delle reti accese oltre a quella di casa e agli ospiti, che hanno già il loro riquadro.
+    Separato da /api/reti, che le password non le manda mai."""
+    utente(request)
+    ow = _ow()
+    tutti = await ow._tutti("controller/template/")
+    modelli = await reti.elenco(ow)
+    g = await ow.gruppo(GRUPPO_WIFI)
+    c = g.get("context") or {}
+    escluse = {c.get(K_ssid)}
+    if await ow.template_id(config.ow_template_ospiti()) in (g.get("templates") or []):
+        escluse.add(c.get(K_ospiti_ssid))
+    registrati = dict(_ap_openwisp())
+    nomi = list(dict.fromkeys([*registrati, *ctx.get("aps", {})]))
+    lette = await asyncio.gather(*(_wireless_o_niente(n) for n in nomi))
+    ap = []
+    for n, (_, sezioni) in zip(nomi, lette):
+        d = registrati.get(n)
+        in_ow = bool(d and d.get("config"))
+        conf, assegnati = await reti.templates_di(ow, d["id"]) if in_ow else ({}, [])
+        ap.append({"nome": n, "sezioni": sezioni, "assegnati": assegnati,
+                   "bande": reti.stato_radio(sezioni, conf, tutti if in_ow else [], assegnati)})
+    voci = reti.accessi(ap, modelli, escluse)
+    for v in voci:
+        leggibile = v["chiave"] or v["tipo"] == "aperta"
+        v["qr"] = qr_svg(qr_wifi(v["ssid"], v["chiave"], v["nascosta"])) if leggibile else None
+    return {"reti": voci, "non_letti": [n for n, (radio, _) in zip(nomi, lette) if not radio]}
 
 
 async def _wireless(nome: str) -> tuple[dict, dict]:
@@ -1427,6 +1749,8 @@ async def api_reti_banda(request: Request):
     if not nome or nome not in ctx["aps"]:
         raise HTTPException(404, "access point sconosciuto")
 
+    dettagli = {"ssid": ssid, "radio": radio}
+
     async def fn():
         radios, sezioni = await _wireless(nome)
         if radio not in radios:
@@ -1468,10 +1792,12 @@ async def api_reti_banda(request: Request):
             # per le sezioni dei template di owlnest riaccendere = togliere la scelta, così vale il template
             su = None if all(n.startswith(f"wifi_{config.ident()}") for n in mie) else "0"
             await reti.scrivi_ap(ow, d["id"], {n: su if acceso else "1" for n in mie})
+        if acceso:
+            await _roaming_dopo(ow, ssid, dettagli)
         stato["openwisp"] = await ow.dispositivi()
         return {}
 
-    await esegui(request, u, "accendi rete sull'AP" if acceso else "spegni rete sull'AP", nome, {"ssid": ssid, "radio": radio}, fn)
+    await esegui(request, u, "accendi rete sull'AP" if acceso else "spegni rete sull'AP", nome, dettagli, fn)
     return {"ok": True}
 
 
@@ -1484,17 +1810,18 @@ async def api_reti_importa(request: Request):
     u = scrittura(request)
     ssid = str((await request.json()).get("ssid", ""))
     ow = _ow()
-    nome = None
-    for n in ctx["aps"]:  # dalla configurazione: vale anche per una rete spenta
-        if ssid in await _reti_proprie(n, {}):
-            nome = n
-            break
+    nomi = list(ctx["aps"])  # dalla configurazione: vale anche per una rete spenta
+    lette = dict(zip(nomi, await asyncio.gather(*(_reti_proprie(n, {}) for n in nomi))))
+    # se più AP hanno questa rete, comanda uno che la tiene accesa: altrove può esserci una vecchia copia
+    nome = min((n for n in nomi if ssid in lette[n]), key=lambda n: not lette[n][ssid]["accesa"], default=None)
     if not nome:
         raise HTTPException(404, "Rete non trovata sugli access point")
     org = (await ow.gruppo(GRUPPO_WIFI))["organization"]
 
     async def fn():
-        return {"id": await reti.salva(ow, reti.da_uci(await _sezioni_wifi(nome), ssid), org, None, senza_vlan=True)}
+        rete = (await _ubus(ctx["aps"][nome].call, "uci", "get", {"config": "network"})).get("values") or {}
+        dati = reti.da_uci(await _sezioni_wifi(nome), ssid, rete)
+        return {"id": await reti.salva(ow, dati, org, None, senza_vlan=not dati.get("vlan"))}
 
     await esegui(request, u, "importa rete Wi‑Fi", nome, {"ssid": ssid}, fn)
     return {"ok": True}
@@ -1560,13 +1887,16 @@ async def api_reti_assegna(rid: str, device_id: str, request: Request):
         if _trasmette(nome, rete["ssid"]) and rid not in (await reti.templates_di(ow, device_id))[1]:
             raise HTTPException(400, "Questo access point trasmette già questa rete dalla sua configurazione")
 
+    dettagli = {"ssid": rete["ssid"], "vlan": rete["vlan"]}
+
     async def fn():
         await reti.assegna(ow, device_id, rid, acceso)
+        if acceso:
+            await _roaming_dopo(ow, rete["ssid"], dettagli)
         stato["openwisp"] = await ow.dispositivi()
         return {}
 
-    await esegui(request, u, "aggiungi rete all'AP" if acceso else "togli rete dall'AP", nome,
-                 {"ssid": rete["ssid"], "vlan": rete["vlan"]}, fn)
+    await esegui(request, u, "aggiungi rete all'AP" if acceso else "togli rete dall'AP", nome, dettagli, fn)
     return {"ok": True}
 
 
@@ -2003,14 +2333,15 @@ async def api_ap_nuovo(request: Request):
             token_ap.pop(t)
     t = secrets.token_urlsafe(18)
     hub = config.url_per_ap()
+    password = password_ap.nuova()   # ogni AP ha la sua: si salva quando l'AP si registra
     script = script_installa_ap(url_hub=hub, token=t, acl_json=config.adatta((BASE / "owlnest.acl.json").read_text()),
-                                hub_user=e["UBUS_HUB_USER"], hub_password=e["UBUS_HUB_PASSWORD"],
+                                hub_user=e["UBUS_HUB_USER"], hub_password=password,
                                 openwisp_url=config.openwisp_agent_url(), rebind=config.openwisp_dominio_rebind(),
                                 shared_secret=e["OPENWISP_SHARED_SECRET"],
                                 ca_pem=Path(config.ca_casa()).read_text(),
                                 firmware_sh=(BASE / "ap-firmware.sh").read_text())
     sha = hashlib.sha256(script.encode()).hexdigest()
-    token_ap[t] = {"scade": time.time() + TOKEN_AP_MIN * 60, "script": script, "utente": u}
+    token_ap[t] = {"scade": time.time() + TOKEN_AP_MIN * 60, "script": script, "utente": u, "password": password}
     comando = (f"wget -q -O /tmp/owlnest-ap.sh --no-check-certificate {hub}/ap/installa/{t} && "
                f"echo '{sha}  /tmp/owlnest-ap.sh' | sha256sum -c -s && sh /tmp/owlnest-ap.sh; rm -f /tmp/owlnest-ap.sh")
     ctx["reg"].annota(utente=u, ip=ip_client(request), azione="nuovo AP: comando creato", oggetto="-",
@@ -2044,11 +2375,15 @@ async def ap_registrato(t: str, request: Request):
         raise HTTPException(400, "L'IP dichiarato non corrisponde a chi chiama")
     url = f"http://{ip}/ubus"
     gia = next((a.nome for a in ctx["aps"].values() if httpx.URL(a.url).host == ip), None)  # anche se già passato a https
-    if gia:
+    if gia:   # script rilanciato su un AP che c'era gia': adesso ha la password nuova
+        password_ap.salva(gia, v["password"])
+        a = ctx["aps"][gia]
+        a.riserva, a.password, a.sid = a.password, v["password"], None
         token_ap.pop(t, None)
         return Response(f"già presente come {gia}\n", media_type="text/plain")
     if nome in ctx["aps"]:
         nome = f"{nome}-{ip.split('.')[-1]}"
+    password_ap.salva(nome, v["password"])
     ctx["reg"].aggiungi_ap(nome, url)
     avvia_ap(nome, url)
     token_ap.pop(t, None)

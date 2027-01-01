@@ -81,9 +81,16 @@ def applica_opzioni(cfg: dict, o: dict) -> dict:
                 dove.pop(chiave, None)
             else:
                 dove[chiave] = valore
-        if "mobility_domain" in w:  # il roaming veloce qui è configurato solo per WPA2
-            w["ieee80211r"] = o["sicurezza"] == "wpa2"
+        if "mobility_domain" in w:
+            roaming_veloce(w, o.get("roaming", bool(w.get("ieee80211r"))))
     return cfg
+
+
+def roaming_veloce(w: dict, acceso: bool) -> None:
+    """802.11r su una rete netjsonconfig. Con WPA2 ogni AP ricava le chiavi dalla password; con WPA3 non può, e
+    OpenWrt le fa passare da un AP all'altro cifrate con dominio e password, che devono quindi essere uguali."""
+    w["ieee80211r"] = acceso
+    w["ft_psk_generate_local"] = w["encryption"]["protocol"] == "wpa2_personal"
 
 
 CAMPI_RADIO = ("channel", "htmode", "txpower")
@@ -120,7 +127,8 @@ def valida_radio(richiesta: dict, radio: dict) -> list[dict]:
 def qr_wifi(ssid: str, chiave: str, nascosta: bool = False) -> str:
     """Testo del QR standard per unirsi a una rete Wi‑Fi (Android e iOS lo leggono dalla fotocamera)."""
     e = lambda s: re.sub(r'([\\;,:"])', r"\\\1", s)  # noqa: E731
-    return f"WIFI:T:WPA;S:{e(ssid)};P:{e(chiave)};{'H:true;' if nascosta else ''};"
+    accesso = f"T:WPA;S:{e(ssid)};P:{e(chiave)};" if chiave else f"T:nopass;S:{e(ssid)};"  # senza password: rete aperta
+    return f"WIFI:{accesso}{'H:true;' if nascosta else ''};"
 
 
 CANALI_24 = (1, 6, 11)

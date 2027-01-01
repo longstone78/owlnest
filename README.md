@@ -22,19 +22,20 @@ English · [Italiano](README.it.md)
 | Home network | every device (DHCP, ARP, Wi‑Fi clients) with name, IP, AP, signal; free device names (the DNS name is kept, or derived for a new one); fixed IP; block Internet | OPNsense Dnsmasq + firewall alias |
 | Network map | how devices, switches, access points and virtual machines are connected, with switch ports and VLANs; what was not measured is listed as *Not placed* instead of guessed. Switch ports need the [probe](docs/network-map.md) | OPNsense, ubus, probe |
 | Network discovery | finds every device (ARP, nmap, mDNS, SSDP, LLDP/CDP, SNMP, traceroute), identifies system and services, lists the network devices it could not read and asks for a login. **SNMP MAC tables and SSH logins not tried on real devices** | probe |
-| Switches and other devices | ports, speed and VLANs of Zyxel XGS, Netgear Plus, OpenWrt and OPNsense; change the VLANs of a port (not on OPNsense). **Changing them is tried only on Netgear** | [device drivers](docs/network-map.md#4-device-drivers) |
+| Switches and other devices | ports, speed and VLANs of Zyxel XGS, Netgear Plus, OpenWrt and OPNsense; change the VLANs of a port (not on OPNsense). **Changing them is only partly tried on real devices** | [device drivers](docs/network-map.md#4-device-drivers) |
 | Schedules and protection | time slots without Internet; AdGuard parental filter and blocked services (TikTok, games…); per device or as reusable profiles | firewall alias, AdGuard Home |
-| Wi‑Fi | one main network on every AP (802.11r/k/v), QR code, guest network isolated from the LAN; hidden SSID, WPA2 / WPA2+WPA3 / WPA3, 2.4 or 5 GHz only | OpenWISP templates |
+| Wi‑Fi | one main network on every AP (802.11k/v; 802.11r optional for each network), password, QR code and printable sheet for every active network, guest network isolated from the LAN; hidden SSID, WPA2 / WPA2+WPA3 / WPA3, 2.4 or 5 GHz only | OpenWISP templates |
 | VLAN networks | extra Wi‑Fi networks, each on its own VLAN, assigned AP by AP from a matrix. The AP only bridges: create the VLAN from the VLAN page or on your router, and tag the switch ports (tagged frames are also visible to the other `br-lan` ports) | one OpenWISP template per network |
 | VLAN and DHCP | create a VLAN on OPNsense with its own DHCP range and Internet-only firewall rules, and remove it; change the DHCP range of the LAN and of those VLANs; internal IPv6 per network (**to be tested**) | OPNsense |
-| Access points | channel, width and power per radio; live clients, move a client to another AP/band (802.11v), disconnect, channel scan, reboot, add a new AP with one command | ubus (rpcd) |
-| Presence | every known device appears in Home Assistant as a `device_tracker` (home / not_home, with a grace delay), to arm the alarm when no phone is home. **To be tested** | MQTT discovery |
+| Access points | channel, width and power per radio; live clients, move a client to another AP/band (802.11v), disconnect, channel scan, automatic channel choice when a network is on several APs, reboot, add a new AP with one command | ubus (rpcd) |
+| Presence | every known device appears in Home Assistant as `device_tracker.owlnest_<name>_<end of MAC>` (home / not_home, with a grace delay), to arm the alarm when no phone is home. **To be tested** | MQTT discovery |
 | Events | Wi‑Fi connects and disconnects, OpenWISP alerts | OpenWISP monitoring |
 | Diagnostics | read-only check of how the network works and of its security | all sources |
 | Port forwards | open/pause/close ports, only to devices with a fixed IP | OPNsense NAT |
 | VPN | add a phone or laptop to WireGuard with a QR code (private key never stored) | OPNsense WireGuard |
 | Updates and backups | OPNsense minor updates; AP firmware rebuilt with the same packages (`owut`); config.xml backup | OPNsense, owut |
 | Certificates | one local CA for the house; expiry monitoring; OPNsense Trust | Caddy CA, OPNsense Trust |
+| Device passwords | the device logins owlnest knows and the ones you write down, shown only after a fresh authenticator code | `.env`, `data/` |
 | Safety | 2FA login, fresh code for sensitive actions, change log, config revision + automatic rollback | — |
 
 Interface in English and Italian.
@@ -110,7 +111,7 @@ OpenWrt 25.12, OpenWISP 1.3. Issues and pull requests are welcome.
 
 - Home Assistant presence over MQTT.
 - Internal IPv6 (DHCP page) has only been checked on a test VLAN, never on a real LAN. After switching it off, the router address stays on OPNsense, presumably until reboot.
-- Changing the VLANs of a port: tried once on a Netgear GS105E, not confirmed on Zyxel, never run on a real OpenWrt access point.
+- Changing the VLANs of a port: tried on one free port each of a Zyxel, a Netgear and an OpenWrt access point; the automatic return to the previous VLANs has never been tried on a real device.
 - Discovery: switch MAC tables over SNMP and SSH logins have never been tried on real devices, nor has a large network. Full list in [docs/network-map.md](docs/network-map.md#what-has-been-tried).
 
 ## License

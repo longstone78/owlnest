@@ -35,14 +35,20 @@ async def consegna(ow, device_id: str, ip: str) -> None:
     d = r.json()
     if d.get("management_ip") not in (None, "", ip):
         raise ErroreAzione("OpenWISP raggiunge questo access point da un'altra interfaccia: il permesso va dato a mano")
-    voluto = costruisci()
-    t = next((x for x in await ow._tutti("controller/template/") if x.get("name") == nome_template()), None)
+    await consegna_template(ow, device_id, nome_template(), costruisci())
+
+
+async def consegna_template(ow, device_id: str, nome: str, voluto: dict) -> None:
+    """Crea o aggiorna il template "nome" e lo assegna all'AP, lasciando gli altri. Se e' gia' tutto a posto non scrive niente."""
+    t = next((x for x in await ow._tutti("controller/template/") if x.get("name") == nome), None)
     if t is None:
+        r = await ow.c.get(f"controller/device/{device_id}/")
+        r.raise_for_status()
         r = await ow.c.post("controller/template/", json={
-            "name": nome_template(), "organization": d["organization"], "type": "generic", "backend": "netjsonconfig.OpenWrt",
+            "name": nome, "organization": r.json()["organization"], "type": "generic", "backend": "netjsonconfig.OpenWrt",
             "default": False, "required": False, "config": voluto, "default_values": {}})
         if r.status_code >= 400:
-            raise ErroreAzione(f"OpenWISP ha rifiutato il permesso per le VLAN (errore {r.status_code})")
+            raise ErroreAzione(f"OpenWISP ha rifiutato il template {nome} (errore {r.status_code})")
         t = r.json()
     elif t.get("config") != voluto:
         await ow.imposta_config_template(t["id"], voluto)

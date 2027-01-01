@@ -72,3 +72,22 @@ def test_verso_del_traffico_e_tabelle():
 def test_tabelle_con_bersaglio_in_altra_vlan():
     m = {"aa:1": {"s": (1, 2)}, "aa:v": {"s": (1, 4)}, "aa:w": {"s": (None, None)}}
     assert sonda.tabelle(m, ["s"], {"aa:v", "aa:w"})["s"]["mac"] == {"aa:1": 2, "aa:v": 4}   # aa:w: nessun passaggio non dice dove sta
+
+
+def test_uno_switch_tolto_non_ferma_la_ricerca(monkeypatch):
+    class Assente:
+        def __init__(self, *a): pass
+        def accedi(self): raise OSError("timed out")
+        def esci(self): raise AssertionError("mai entrato")
+
+    class Ns:
+        def trova(self): return {"sala": (b"m", "198.51.100.3")}
+        def contatori(self, mac): return {1: (0, 0), 2: (0, 0)}
+    env = {"SWITCH_ZYXEL_URL": "http://198.51.100.8", "SWITCH_ZYXEL_PASSWORD": "x"}
+    monkeypatch.setattr(sonda, "Zyxel", Assente)
+    monkeypatch.setattr(sonda, "Nsdp", Ns)
+    monkeypatch.setattr(sonda.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sonda, "risponde", lambda ip: False)
+    monkeypatch.setattr(sonda, "in_rete", lambda ip: True)
+    r = sonda.prova([{"mac": "02:00:00:00:00:01", "ip": "198.51.100.9"}], env, lambda *a: None)
+    assert list(r["switch"]) == ["sala"] and r["assenti"] == ["198.51.100.8"] and r["dispositivi"]["02:00:00:00:00:01"]["visto"] is False

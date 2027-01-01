@@ -55,7 +55,7 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-function mostraLogin() { clearInterval(timer); timer = null; $("#app").hidden = true; $("#login").hidden = false; chiediFidato(); }
+function mostraLogin() { chiudiPassword(); clearInterval(timer); timer = null; $("#app").hidden = true; $("#login").hidden = false; chiediFidato(); }
 
 async function aggiorna() {
   try {
@@ -170,7 +170,7 @@ function disegnaRete() {
     if (filtro === "offline" && x.online) return false;
     if (filtro === "wifi" && x.connessione !== "wifi") return false;
     if (filtro === "lan" && x.connessione !== "lan") return false;
-    return !q || [x.nome, x.nome_rete, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
+    return !q || [x.nome, x.nome_rete, x.nome_annunciato, x.ip, x.mac, x.produttore].some((v) => (v || "").toLowerCase().includes(q));
   });
   const noti = new Set(dati.dispositivi.flatMap((x) => [x.mac, x.ip]).filter(Boolean));   // apparati e host che la mappa conosce e l'elenco di OPNsense no
   const candidati = (mappaLista?.nodi || []).filter((n) => n.tipo !== "internet" && (n.ip || ["switch", "ap", "router"].includes(n.tipo)) && !noti.has(n.mac) && !noti.has(n.ip));
@@ -213,7 +213,9 @@ let porte = null;
 const nomePorta = (p) => `${p[0]} porta ${p[1]}`;
 
 async function caricaPorte() {
+  const prima = porte;
   try { porte = await api("/api/porte"); } catch { return; }
+  if (prima && prima.porte?.quando !== porte.porte?.quando && !$("#p-mappa").hidden) disegnaMappa();   // ricerca finita: la mappa a schermo e' quella vecchia
   const st = porte.stato;
   for (const el of document.querySelectorAll("#porte-stato, #mappa-stato")) aggiornaStatoPorte(el, st);
   for (const b of document.querySelectorAll("#porte-avvia, #mappa-avvia, #riconosci-avvia, #mappa-riconosci")) b.disabled = !!(st?.in_corso || porte.richiesta);
@@ -307,7 +309,7 @@ function formAccesso(ip, tipo) {
       <label>Utente<input name="utente" autocomplete="off" maxlength="64"></label>
       <label>Password<input name="password" type="password" autocomplete="new-password" maxlength="128"></label>
       <button class="btn" type="submit">${esc(t("Salva e prova"))}</button>
-      <p class="muted nota">${esc(t("Utente e password restano salvati in owlnest e non si mostrano più. Per OPNsense: utente = chiave API, password = segreto API."))}</p>
+      <p class="muted nota">${esc(t("Utente e password restano salvati in owlnest: si rivedono nella pagina Password, con il codice. Per OPNsense: utente = chiave API, password = segreto API."))}</p>
       <p class="msg" id="m-acc"></p>
     </form></details></div>`;
 }
@@ -326,7 +328,10 @@ async function caricaAccesso(ip) {
   } catch (e) { $("#acc-stato").textContent = e.message; }
 }
 
-const attrNodo = (n) => `data-tipo="${esc(n.tipo === "lan" || n.tipo === "wifi" ? n.icona || "" : n.tipo)}" data-chiave="${esc(n.chiave || n.mac || n.ip || n.id)}" data-ip="${esc(n.ip || "")}" data-nome="${esc(n.nome)}" class="chip"`;
+const attrNodo = (n) => `data-tipo="${esc(n.tipo === "lan" || n.tipo === "wifi" ? n.icona || "" : n.tipo)}" data-chiave="${esc(n.chiave || n.mac || n.ip || n.id)}" data-ip="${esc(n.ip || "")}" data-nome="${esc(n.nome)}" data-annuncio="${esc(n.nome_annunciato || "")}" class="chip"`;
+// Il nome con cui il dispositivo si annuncia, in piccolo sotto quello mostrato: serve solo se sono diversi.
+const subAnnuncio = (annuncio, nome) => annuncio && annuncio.toLowerCase() !== (nome || "").toLowerCase()
+  ? `<small class="sub">${esc(t("Si annuncia come"))} ${esc(annuncio)}</small>` : "";
 const btnNome = (chiave, nome) => `<button class="link" data-nome-vista="${esc(chiave)}" data-nome="${esc(nome)}">${esc(t("modifica"))}</button>`;
 
 document.addEventListener("click", async (ev) => {   // nome solo per la vista: non si scrive su nessun apparato
@@ -342,8 +347,8 @@ document.addEventListener("click", async (ev) => {   // nome solo per la vista: 
   } catch (e) { alert(e.message); }
 });
 
-function dettaglioIp(ip, nome, chiave, tipo) {   // nodo della mappa o riga della lista senza scheda dispositivo (switch, AP, host): nome, accesso e VLAN
-  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}${btnNome(chiave || ip, nome)}</h2>` + (ip
+function dettaglioIp(ip, nome, chiave, tipo, annuncio) {   // nodo della mappa o riga della lista senza scheda dispositivo (switch, AP, host): nome, accesso e VLAN
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(nome)}${btnNome(chiave || ip, nome)}${subAnnuncio(annuncio, nome)}</h2>` + (ip
     ? `<div class="card"><dl><dt>Indirizzo IP</dt><dd class="mono">${esc(ip)}</dd></dl></div><div class="azioni">${cartaVlan()}${formAccesso(ip, tipo)}</div>`
     : `<div class="card"><p class="muted">${esc(t("Nodo senza indirizzo IP: si può solo rinominare."))}</p></div>`);
   $("#dettaglio").hidden = false;
@@ -377,12 +382,13 @@ function dettaglio(mac) {
   const x = dati.dispositivi.find((d) => d.mac === mac);
   if (!x) return;
   const w = x.wifi;
-  $("#dettaglio-corpo").innerHTML = `<h2>${esc(x.nome)}${btnNome(x.mac, x.nome)}</h2>
+  $("#dettaglio-corpo").innerHTML = `<h2>${esc(x.nome)}${btnNome(x.mac, x.nome)}${subAnnuncio(x.nome_annunciato, x.nome)}</h2>
     <div class="card"><dl>
       <dt>Stato</dt><dd>${x.online ? "attivo adesso" : `non attivo · ${quando(x.ultimo_contatto)}`}</dd>
       <dt>Indirizzo IP</dt><dd class="mono">${esc(x.ip || "—")}${x.ip_fisso ? " (fisso)" : ""}</dd>
       ${x.ipv6?.length ? `<dt>IPv6</dt><dd class="mono">${x.ipv6.map(esc).join("<br>")}</dd>` : ""}
       <dt>MAC</dt><dd class="mono">${esc(x.mac)}</dd>
+      ${x.nome_fonte ? `<dt>Nome rilevato da</dt><dd>${esc(t(x.nome_fonte))}</dd>` : ""}
       <dt>Produttore</dt><dd>${esc(x.produttore || (x.mac_privato ? t("MAC privato") : "—"))}</dd>
       <dt>Rete</dt><dd>${esc(x.rete || "—")}</dd>
       ${porteDi(x.mac) ? `<dt>Porta switch</dt><dd>${esc(porteDi(x.mac))}</dd>` : ""}
@@ -404,7 +410,7 @@ function dettaglio(mac) {
     <div class="azioni">
       <div class="card"><h4>Nome e indirizzo IP</h4>
         <form id="f-nome">
-          <label>Nome<input name="nome" required maxlength="63" value="${esc(x.nome === x.mac || x.nome === x.produttore ? "" : x.nome)}" placeholder="es. TV della sala"></label>
+          <label>Nome<input name="nome" required maxlength="63" value="${esc([x.mac, x.ip, x.produttore].includes(x.nome) ? "" : x.nome)}" placeholder="es. TV della sala"></label>
           <label>Nome nella rete (DNS)<input name="nome_dns" class="mono" maxlength="63" value="${esc(x.fonti.includes("dnsmasq-host") ? x.nome_rete : "")}" placeholder="ricavato dal nome"></label>
           <label class="riga"><input type="checkbox" name="ip_fisso" ${x.ip_fisso ? "checked" : ""}> Assegna sempre lo stesso IP</label>
           <label>IP fisso<input name="ip" class="mono" value="${esc(x.ip || "")}"></label>
@@ -468,12 +474,17 @@ function dettaglio(mac) {
   };
 }
 
+function oggettoRegistro(o) {   // un MAC si legge col nome del dispositivo, se e' nell'elenco
+  const x = dati?.dispositivi.find((d) => d.mac === o);
+  return x ? `${esc(x.nome)}<span class="sub mono">${esc(o)}</span>` : `<span class="mono">${esc(o)}</span>`;
+}
+
 async function disegnaRegistro() {
   try {
     const r = await api("/api/registro");
     $("#registro").innerHTML = r.azioni.map((a) => `<tr>
       <td>${new Date(a.ts * 1000).toLocaleString(window.LOCALE, { dateStyle: "short", timeStyle: "short" })}</td>
-      <td>${esc(a.azione)}</td><td class="mono">${esc(a.oggetto)}</td>
+      <td>${esc(a.azione)}</td><td>${oggettoRegistro(a.oggetto)}</td>
       <td class="hide-s">${esc(a.dettagli)}${a.revisione_prima ? `<span class="sub">revisione prima: ${esc(a.revisione_prima)}</span>` : ""}</td>
       <td class="${a.esito === "ok" ? "" : "err"}">${esc(a.esito)}${a.errore ? `<span class="sub">${esc(a.errore)}</span>` : ""}</td></tr>`).join("")
       || `<tr><td colspan="5" class="muted">Nessuna modifica.</td></tr>`;
@@ -483,6 +494,7 @@ async function disegnaRegistro() {
 function pagina() {
   const p = (location.hash || "#panoramica").slice(1);
   document.querySelectorAll(".pagina").forEach((s) => (s.hidden = s.id !== `p-${p}`));
+  if (p !== "password") chiudiPassword();
   if (p === "registro") disegnaRegistro();
   if (p === "porte") disegnaPorte();
   if (p === "mappa") { disegnaMappa(); caricaScoperta(); }
@@ -726,8 +738,89 @@ for (const b of document.querySelectorAll("#riconosci-avvia, #mappa-riconosci"))
 document.addEventListener("click", (ev) => {
   const e = ev.target.closest("[data-mac]"), i = ev.target.closest("[data-chiave]");
   if (e && dati?.dispositivi.some((d) => d.mac === e.dataset.mac)) dettaglio(e.dataset.mac);
-  else if (i || e) { const d = (i || e).dataset; dettaglioIp(d.ip || "", d.nome || "", d.chiave, d.tipo); }
+  else if (i || e) { const d = (i || e).dataset; dettaglioIp(d.ip || "", d.nome || "", d.chiave, d.tipo, d.annuncio); }
 });
+
+// --- password degli apparati: arrivano solo dopo un codice 2FA, restano in memoria 3 minuti e mai nella pagina chiusa ---
+let pwd = null, pwdTimer = null;
+const PWD_USI = { api: "chiave e segreto API, non l'accesso alla pagina", servizio: "utente creato per owlnest, non root", condivisa: "utente creato per owlnest, non root: password ancora uguale su più access point", ssh: "accesso SSH", snmp: "community SNMP", web: "accesso web" };
+
+function chiudiPassword() {
+  clearTimeout(pwdTimer); pwd = null;
+  $("#pwd-righe").innerHTML = ""; $("#pwd-aperte").hidden = true; $("#pwd-chiuse").hidden = false;
+  if ($("#f-pwd").elements.id.value) svuotaFormPassword();
+}
+function svuotaFormPassword() {
+  $("#f-pwd").reset(); $("#f-pwd").elements.id.value = "";
+  $("#pwd-titolo").textContent = "Aggiungi una password"; $("#pwd-annulla").hidden = true;
+}
+
+function disegnaPassword() {
+  const righe = [...pwd.mie.map((v) => ({ ...v, mia: true })), ...pwd.note];
+  pwd.righe = righe;
+  $("#pwd-righe").innerHTML = righe.map((v, i) => `<tr><td><span translate="no">${esc(v.nome || ACC_DRIVER_ETICHETTE[v.driver] || v.indirizzo)}</span><span class="sub mono" translate="no">${esc(v.indirizzo)}</span>
+      ${v.uso ? `<span class="sub">${esc(PWD_USI[v.uso])}</span>` : ""}${v.nota ? `<span class="sub" translate="no">${esc(v.nota)}</span>` : ""}</td>
+    <td><span class="mono pwd-testo" translate="no">${esc(v.utente || "—")}</span></td>
+    <td>${v.password ? `<span class="mono pwd-testo" translate="no">${esc(v.password)}</span>` : `<span class="muted">non salvata in owlnest</span>`}</td>
+    <td><div class="celle-btn">${v.password ? `<button class="btn piccolo grigio" type="button" data-pwd="copia" data-i="${i}">Copia</button>` : `<button class="btn piccolo" type="button" data-pwd="scrivi" data-i="${i}">Aggiungi</button>`}
+      ${v.mia ? `<button class="btn piccolo grigio" type="button" data-pwd="scrivi" data-i="${i}">Modifica</button><button class="btn piccolo rosso" type="button" data-pwd="elimina" data-i="${i}">Elimina</button>` : ""}</div></td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">Nessuna password salvata.</td></tr>`;
+}
+
+$("#f-pwd-apri").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, b = f.querySelector("button");
+  b.disabled = true; msg("#m-pwd", "");
+  try {
+    const r = await api("/api/password/mostra", { method: "POST", body: JSON.stringify({ codice: f.elements.codice.value }) });
+    if (location.hash === "#password") {   // nel frattempo si puo' aver cambiato pagina
+      pwd = r; disegnaPassword();
+      $("#pwd-chiuse").hidden = true; $("#pwd-aperte").hidden = false;
+      clearTimeout(pwdTimer); pwdTimer = setTimeout(chiudiPassword, 180000);
+    }
+  } catch (e) { msg("#m-pwd", e.message, "err"); }
+  f.reset(); b.disabled = false;
+};
+$("#pwd-nascondi").onclick = chiudiPassword;
+$("#pwd-annulla").onclick = svuotaFormPassword;
+
+$("#pwd-righe").onclick = async (ev) => {
+  const b = ev.target.closest("[data-pwd]");
+  if (!b) return;
+  const v = pwd.righe[b.dataset.i];
+  if (b.dataset.pwd === "copia") {
+    try { await navigator.clipboard.writeText(v.password); msg("#m-pwd", "Password copiata.", "ok"); }
+    catch { msg("#m-pwd", "Il browser non permette di copiare: seleziona la password a mano.", "err"); }
+  } else if (b.dataset.pwd === "scrivi") {
+    const e = $("#f-pwd").elements;
+    for (const k of ["id", "nome", "indirizzo", "utente", "password", "nota"]) e[k].value = v[k] || "";
+    if (v.mia) $("#pwd-titolo").textContent = "Modifica la password";
+    $("#pwd-annulla").hidden = false; e.password.focus();
+  } else if (confirm(t("Elimino questa password da owlnest? Non si può recuperare."))) {
+    try {
+      await api(`/api/password/${v.id}/elimina`, { method: "POST", body: "{}" });
+      msg("#m-pwd", "Password eliminata.", "ok");
+      if ($("#f-pwd").elements.id.value === v.id) svuotaFormPassword();
+      if (pwd) { pwd.mie = pwd.mie.filter((x) => x.id !== v.id); disegnaPassword(); }
+    } catch (e) { msg("#m-pwd", e.message, "err"); }
+  }
+};
+
+$("#f-pwd").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const voce = Object.fromEntries(new FormData(ev.target)), b = ev.target.querySelector("button[type=submit]");
+  b.disabled = true;
+  try {
+    const r = await api("/api/password", { method: "POST", body: JSON.stringify(voce) });
+    svuotaFormPassword(); msg("#m-pwd", "Password salvata.", "ok");
+    if (pwd) {
+      pwd.mie = [...pwd.mie.filter((x) => x.id !== r.id), { ...voce, id: r.id }];
+      pwd.note = pwd.note.filter((x) => x.password || x.indirizzo !== voce.indirizzo.trim());
+      disegnaPassword();
+    }
+  } catch (e) { msg("#m-pwd", e.message, "err"); }
+  b.disabled = false;
+};
 
 // --- fase 2b: porte aperte, VPN, aggiornamenti e backup ----------------------
 function msg(sel, testo, tipo = "") { const m = $(sel); m.className = `msg ${tipo}`; m.textContent = testo; }
@@ -1012,18 +1105,35 @@ function destinazioni(w) {
     .filter((r) => r.ssid === w.ssid && !(r.ap === w.ap && r.iface === w.iface));
 }
 
+const tastoStampa = (qr, attr = "") => qr ? `<p><button class="btn piccolo grigio" type="button" data-stampa ${attr}>Stampa</button></p>` : "";
+
+// foglio con nome, password e QR di UNA rete; tutto il resto della pagina non va in stampa
+async function stampaRete(r) {
+  const f = $("#foglio");
+  f.innerHTML = `<p>Rete Wi‑Fi</p>${r.vlan ? `<p>VLAN ${esc(r.vlan)}</p>` : ""}<h1 translate="no">${esc(r.ssid)}</h1>
+    <img alt="" src="data:image/svg+xml;base64,${btoa(r.qr)}">
+    <p>Per collegare un telefono: inquadrare il QR con la fotocamera.</p>
+    ${r.chiave ? `<p>Password</p><p class="codice" translate="no">${esc(r.chiave)}</p>` : `<p>rete aperta, senza password</p>`}
+    ${r.nascosta ? `<p>Il nome di questa rete è nascosto: per collegarsi a mano va scritto esattamente così.</p>` : ""}`;
+  await f.querySelector("img").decode().catch(() => {});
+  document.body.classList.add("stampa-rete");
+  window.print();
+}
+window.addEventListener("afterprint", () => { document.body.classList.remove("stampa-rete"); $("#foglio").innerHTML = ""; });
+
 async function disegnaWifi() {
   let r;
   try { r = await api("/api/wifi"); } catch (e) { $("#wifi-centrale").innerHTML = `<h4>Rete Wi‑Fi principale</h4><p class="err">${esc(e.message)}</p>`; return; }
   const stato = (c) => c === "applied" ? "applicata" : c === "modified" ? "in applicazione…" : c === "error" ? "errore" : esc(c || "—");
   $("#wifi-centrale").innerHTML = `<h4>Rete Wi‑Fi principale</h4>
-    <div class="big">${esc(r.ssid)}</div>
-    <dl><dt>Password</dt><dd class="pw"><span class="mono" id="pw-testo">••••••••</span><button class="link" id="pw-mostra">mostra</button></dd>
+    <div class="big" translate="no">${esc(r.ssid)}</div>
+    <dl><dt>Password</dt><dd class="pw"><span class="mono" translate="no" id="pw-testo">••••••••</span><button class="link" id="pw-mostra">mostra</button></dd>
     ${r.membri.map((m) => `<dt><span class="dot ${m.config === "applied" ? "ok" : "warn"}"></span>${esc(nomeAP(m.nome))}</dt><dd>${stato(m.config)}</dd>`).join("")
       || `<dt>Access point</dt><dd>nessuno nel gruppo</dd>`}</dl>
     ${r.qr ? `<p class="muted nota">Per collegare un telefono: inquadrare il QR con la fotocamera.</p>
-      <img class="qr piccolo" alt="QR per collegarsi al Wi‑Fi" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}
-    ${r.sicurezza === "wpa2" ? `<p class="muted nota">Roaming veloce attivo (802.11r/k/v + usteer): i dispositivi passano da un AP all'altro senza perdere la connessione.</p>` : ""}`;
+      <img class="qr piccolo" alt="QR per collegarsi al Wi‑Fi" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}${tastoStampa(r.qr)}
+    ${r.roaming ? `<p class="muted nota">Roaming veloce attivo (802.11r/k/v + usteer): i dispositivi passano da un AP all'altro senza perdere la connessione.</p>` : ""}`;
+  $("#wifi-centrale [data-stampa]")?.addEventListener("click", () => stampaRete(r));
   $("#pw-mostra").onclick = (ev) => {
     const t = $("#pw-testo"), vis = t.textContent !== "••••••••";
     t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
@@ -1077,6 +1187,7 @@ async function disegnaRadio(nome) {
       ${scelta(k, "txpower", "Potenza (dBm)", [5, 8, 11, 14, 17, 20, 23], x)}`).join("")}
     <button class="btn" type="submit">Applica</button>
     <p class="muted nota">"Non gestito" lascia il valore dell'access point. Il Wi‑Fi di questo AP si riavvia per qualche secondo.</p>
+    <p class="muted nota">Se la stessa rete è accesa su più access point, owlnest sceglie da solo il canale meno disturbato quando è "non gestito". Un canale scelto da te non lo cambia.</p>
     <p class="msg" id="m-radio"></p></form></div>`;
   $("#f-radio").onsubmit = async (ev) => {
     ev.preventDefault();
@@ -1254,9 +1365,10 @@ async function disegnaOspiti() {
   let r;
   try { r = await api("/api/ospiti"); } catch (e) { $("#ospiti").innerHTML = `<h4>Rete ospiti</h4><p class="err">${esc(e.message)}</p>`; return; }
   $("#ospiti").innerHTML = `<h4><span class="dot ${r.attiva ? "ok" : ""}"></span>Rete ospiti</h4>
-    <div class="big">${r.attiva ? esc(r.ssid) : "Spenta"}</div>
-    ${r.attiva ? `<dl><dt>Password</dt><dd class="pw"><span class="mono" id="po-testo">••••••••</span><button class="link" id="po-mostra">mostra</button></dd></dl>
-      ${r.qr ? `<img class="qr piccolo" alt="QR della rete ospiti" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}` : ""}`;
+    <div class="big" ${r.attiva ? `translate="no"` : ""}>${r.attiva ? esc(r.ssid) : "Spenta"}</div>
+    ${r.attiva ? `<dl><dt>Password</dt><dd class="pw"><span class="mono" translate="no" id="po-testo">••••••••</span><button class="link" id="po-mostra">mostra</button></dd></dl>
+      ${r.qr ? `<img class="qr piccolo" alt="QR della rete ospiti" src="data:image/svg+xml;base64,${btoa(r.qr)}">` : ""}${tastoStampa(r.qr)}` : ""}`;
+  $("#ospiti [data-stampa]")?.addEventListener("click", () => stampaRete(r));
   if (r.attiva) $("#po-mostra").onclick = (ev) => {
     const t = $("#po-testo"), vis = t.textContent !== "••••••••";
     t.textContent = vis ? "••••••••" : r.chiave; ev.target.textContent = vis ? "mostra" : "nascondi";
@@ -1278,20 +1390,60 @@ $("#b-nuovo-ap").onclick = async (ev) => {
   ev.target.disabled = false;
 };
 
+// password e QR delle altre reti accese (su VLAN, importate o configurate sull'access point)
+async function disegnaAccessi() {
+  const box = $("#wifi-altre");
+  let r;
+  try { r = await api("/api/reti/accessi"); } catch (e) { box.innerHTML = `<div class="card"><h4>Altre reti Wi‑Fi</h4><p class="err">${esc(e.message)}</p></div>`; return; }
+  const password = (x, i) => x.tipo === "aperta" ? `<dd>rete aperta, senza password</dd>`
+    : x.tipo === "altro" ? `<dd>accesso senza password condivisa</dd>`
+    : !x.chiave ? `<dd>non leggibile dall'access point</dd>`
+    : `<dd class="pw"><span class="mono" translate="no">••••••••</span><button class="link" data-pw="${i}">mostra</button></dd>`;
+  box.innerHTML = r.reti.map((x, i) => `<div class="card"><h4>Rete Wi‑Fi</h4>
+    <div class="big" translate="no">${esc(x.ssid)}</div>
+    <dl>${x.vlan ? `<dt>VLAN</dt><dd>${x.vlan}</dd>` : ""}<dt>Password</dt>${password(x, i)}<dt>Access point</dt><dd>${esc(x.ap.map(nomeAP).join(", "))}</dd></dl>
+    ${x.qr ? `<img class="qr piccolo" alt="${esc(`QR · ${x.ssid}`)}" src="data:image/svg+xml;base64,${btoa(x.qr)}">` : ""}${tastoStampa(x.qr, `data-i="${i}"`)}</div>`).join("")
+    + (r.non_letti.length ? `<div class="card"><h4>Altre reti Wi‑Fi</h4><p class="muted nota">Access point che non rispondono: le reti configurate solo lì non compaiono.</p><p>${esc(r.non_letti.map(nomeAP).join(", "))}</p></div>` : "");
+  box.onclick = (ev) => {
+    const s = ev.target.closest("[data-stampa]"), b = ev.target.closest("[data-pw]");
+    if (s) stampaRete(r.reti[s.dataset.i]);
+    if (!b) return;
+    const t = b.previousElementSibling, vis = t.textContent !== "••••••••";
+    t.textContent = vis ? "••••••••" : r.reti[b.dataset.pw].chiave; b.textContent = vis ? "mostra" : "nascondi";
+  };
+}
+
 let reti = null;
 
+// 802.11r: una scelta per ogni rete, spenta di partenza. Ha effetto quando la stessa rete è accesa su almeno due AP
+const notaRoaming = ({ roaming: { scelto, piano: p } }) => !scelto ? "" : `${!p ? `<span class="sub">parte quando la rete è accesa su due access point</span>` : ""}${p?.esclusi.length
+  ? `<span class="sub">senza 802.11r, perché password, sicurezza o VLAN sono diverse o non leggibili:</span><span class="sub">${esc(p.esclusi.map(nomeAP).join(", "))}</span>` : ""}`;
+const casellaRoaming = (r, fissa) => `<td><input type="checkbox" data-roaming="${esc(r.ssid)}" aria-label="${esc(`${r.ssid} · 802.11r`)}" ${r.roaming.scelto ? "checked" : ""} ${r.ssid ? "" : "disabled"}>${fissa ? "" : notaRoaming(r)}</td>`;
+
+document.addEventListener("change", async (ev) => {
+  const b = ev.target.closest("[data-roaming]");
+  if (!b) return;
+  if (!confirm(b.checked ? `Attivo 802.11r per ${b.dataset.roaming}? Il Wi‑Fi degli access point che la trasmettono si interrompe per qualche secondo. Alcuni dispositivi vecchi non si collegano più.`
+    : `Spengo 802.11r per ${b.dataset.roaming}? Il Wi‑Fi degli access point che la trasmettono si interrompe per qualche secondo.`)) { b.checked = !b.checked; return; }
+  b.disabled = true;
+  try { await api("/api/reti/roaming", { method: "POST", body: JSON.stringify({ ssid: b.dataset.roaming, acceso: b.checked }) }); }
+  catch (e) { alert(e.message); }
+  inseguiReti();
+});
+
 async function disegnaReti() {
+  disegnaAccessi();
   try { reti = await api("/api/reti"); } catch (e) { $("#reti").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const casa = reti.fisse.find((f) => f.tipo === "casa");
-  const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>
+  const fisse = reti.fisse.map((f) => `<tr><td>${esc(f.ssid)}<span class="sub">${f.tipo === "casa" ? "rete di casa" : "rete ospiti"}</span>${f.attiva === false ? `<span class="badge">spenta</span>` : ""}</td><td>—</td>${casellaRoaming(f, true)}
     ${reti.ap.map((a) => `<td>${f.tipo === "casa" ? `<input type="checkbox" aria-label="${esc(`${f.ssid} · ${nomeAP(a.nome)}`)}" data-casa="${esc(a.nome)}" ${casa.ap.includes(a.nome) ? "checked" : ""}>` : ""}${(f.tipo === "casa" ? casa : f).ap.includes(a.nome) ? caselle(f.ssid, a) : ""}</td>`).join("")}
     <td><button class="btn piccolo grigio" data-rete-mod="${f.tipo}">Modifica</button></td></tr>`).join("");
-  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>
+  const righe = reti.reti.map((r) => `<tr><td>${esc(r.ssid)}</td><td>${r.vlans ? `${esc(r.vlans.join(", "))}<span class="sub">una password per VLAN</span>` : r.vlan ?? `—<span class="sub">sulla LAN</span>`}${reti.note[r.vlan] ? `<span class="sub">${esc(reti.note[r.vlan])}</span>` : ""}</td>${casellaRoaming(r)}
     ${reti.ap.map((a) => `<td>${caselle(r.ssid, a, r)}</td>`).join("")}
     <td><div class="celle-btn"><button class="btn piccolo grigio" data-rete-mod="vlan" data-id="${esc(r.id)}">Modifica</button><button class="btn piccolo rosso" data-rete-del="${esc(r.id)}">Elimina</button></div></td></tr>`).join("");
-  const altre = reti.altre.map((r) => `<tr><td>${esc(r.ssid)}<span class="sub">configurata sull'access point</span></td><td>—</td>
-    ${reti.ap.map((a) => `<td>${caselle(r.ssid, a)}</td>`).join("")}<td><button class="btn piccolo grigio" type="button" data-importa="${esc(r.ssid)}">Importa in owlnest</button></td></tr>`).join("");
-  $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th>
+  const altre = reti.altre.map((r) => `<tr><td>${esc(r.ssid)}<span class="sub">configurata sull'access point</span></td><td>—</td>${casellaRoaming(r)}
+    ${reti.ap.map((a) => `<td>${caselle(r.ssid, a)}</td>`).join("")}<td><div class="celle-btn"><button class="btn piccolo grigio" type="button" data-importa="${esc(r.ssid)}">Importa in owlnest</button></div></td></tr>`).join("");
+  $("#reti").innerHTML = `<div class="scorri"><table class="tab"><thead><tr><th>Rete</th><th>VLAN</th><th>802.11r<span class="sub">roaming veloce</span></th>
     ${reti.ap.map((a) => `<th>${esc(nomeAP(a.nome))}<span class="sub">config ${esc(a.config || "—")}</span></th>`).join("")}<th></th></tr></thead>
     <tbody>${fisse}${righe}${altre}</tbody></table></div>`;
   const tb = $("#reti tbody");  // per nome di rete, di qualunque specie
@@ -1314,8 +1466,10 @@ async function modificaRete(tipo, id) {
   for (const k of ["ssid", "sicurezza", "banda"]) f.elements[k].value = r[k] ?? "";
   f.elements.vlan.value = r.vlan || "";
   f.nascosta.checked = !!r.nascosta; f.isola.checked = !!r.isola; f.attiva.checked = !!r.attiva;
-  f.elements.vlan.required = tipo === "vlan" && !(id && r.vlan == null);
   f.querySelectorAll("[data-solo]").forEach((x) => { x.hidden = x.dataset.solo !== tipo; });
+  f.elements.vlan.required = tipo === "vlan" && !(id && r.vlan == null);
+  // con una password per VLAN, VLAN e password restano quelle importate
+  for (const k of ["vlan", "chiave", "sicurezza"]) f.elements[k].closest("label").hidden = !!r.vlans || (k === "vlan" && tipo !== "vlan");
   $("#rete-titolo").textContent = tipo === "casa" ? "Rete di casa" : tipo === "ospiti" ? "Rete ospiti" : id ? "Modifica la rete su VLAN" : "Nuova rete su VLAN";
   msg("#m-reti", ""); $("#rete-modulo").hidden = false; f.elements.ssid.focus();
 }
@@ -1555,6 +1709,15 @@ document.addEventListener("change", async (ev) => {
   try { await api("/api/reti/banda", { method: "POST", body: JSON.stringify({ ssid: c.dataset.ssid, ap: c.dataset.ap, radio: c.dataset.banda, acceso: c.checked }) }); }
   catch (e) { alert(e.message); }
   inseguiReti();
+});
+
+// Copia in owlnest una rete configurata sull'AP; sull'AP non cambia niente
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-importa]");
+  if (!b) return;
+  b.disabled = true;
+  try { await api("/api/reti/importa", { method: "POST", body: JSON.stringify({ ssid: b.dataset.importa }) }); await disegnaReti(); }
+  catch (e) { alert(e.message); b.disabled = false; }
 });
 
 // Dopo una spunta l'AP applica con calma: si ridisegna subito e poi ancora, finché ha avuto il tempo

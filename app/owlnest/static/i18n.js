@@ -37,14 +37,15 @@
   window.t = (s) => traduci(s) ?? s;
 
   function nodoTesto(nd) {
+    if (nd.parentElement?.closest('[translate="no"]')) return;  // nomi e password non si traducono
     const v = nd.nodeValue, tr = traduci(v);
     if (tr !== null && tr !== norm(v)) nd.nodeValue = v.match(/^\s*/)[0] + tr + v.match(/\s*$/)[0];
   }
   const ATTR = ["placeholder", "title", "aria-label", "alt"];
   function elemento(el) {
     for (const a of ATTR) if (el.hasAttribute && el.hasAttribute(a)) {
-      const tr = traduci(el.getAttribute(a));
-      if (tr !== null) el.setAttribute(a, tr);
+      const v = el.getAttribute(a), tr = traduci(v);
+      if (tr !== null && tr !== v) el.setAttribute(a, tr);
     }
   }
   function albero(radice) {
